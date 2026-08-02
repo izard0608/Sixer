@@ -7,9 +7,9 @@
           <value>
             <TabSessionState>
               <option name="provider" value="claude" />
-              <option name="sessionId" value="1d2ac350-427f-4007-becd-ec492132c04a" />
+              <option name="sessionId" value="9661a71b-0071-4745-b5ac-145d50cca9c8" />
               <option name="cwd" value="E:\MyProjects\Sixer" />
-              <option name="model" value="claude-haiku-4-5" />
+              <option name="model" value="claude-fable-5[1m]" />
               <option name="permissionMode" value="bypassPermissions" />
             </TabSessionState>
           </value>
