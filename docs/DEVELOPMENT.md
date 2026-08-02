@@ -5,7 +5,7 @@
 >
 > 文档状态：v0.1（奠基版） · 适用阶段：P0–P4
 >
-> **实现顺序与接口契约见 [IMPLEMENTATION.md](IMPLEMENTATION.md)。**
+> **实现顺序与接口契约见 [IMPLEMENTATION.md](IMPLEMENTATION.md)。** · **性能指南见 [PERFORMANCE.md](PERFORMANCE.md)。**
 
 ---
 
@@ -206,6 +206,7 @@
 
 - 规则：**设备 IO 只在 DAL / Trace / Sampler 线程发生**；业务状态用单一互斥体保护（先全局后细分，见 `ponytail:` 注释演进路径）。
 - 事件推送为异步广播：`debug.stateChanged`、`flash.progress`、`trace.packet`、`profiler.done`。
+- 性能：语言层优化清单与基准约定见 [PERFORMANCE.md](PERFORMANCE.md)；事件载荷为 typed 值，JSON 仅在 RPC 边界序列化。
 
 ---
 

@@ -77,6 +77,7 @@ M5 服务层（依赖 M2/M3/M4/M7 的模块 API）
 6. **事件一律异步**：状态变化经 `EventBus` 广播，不回调阻塞调用方。
 7. 所有 `Result<>` 错误码见 `DEVELOPMENT.md §9 错误码体系`。
 8. **寄存器一律按名称访问**（`std::string_view`）；索引仅作为 GDB-RDP 协议内部表示，不出 DAL。
+9. **事件载荷为类型化 C++ 值**；JSON 序列化只发生在 RPC 边界（见 PERFORMANCE.md §2.1）。
 
 ---
 
@@ -118,19 +119,23 @@ using Err = Result<std::monostate>;   // 无值业务方法
 // scope 固定值：dal/debug/flash/trace/profiler/server/mcp/project
 #define SIXER_LOG(scope, level, ...)  /* 封装 spdlog，附 scope */
 
-// ---- 事件总线 ----
+// ---- 事件总线（typed，性能导向）----
 namespace util {
 
-using Event = nlohmann::json;        // 约定：{type: <topic>, params: {...}}
 using SubscriptionId = uint64_t;
-using Topic = std::string;
 
-// 单进程内发布/订阅。回调异步投递到订阅者的派发队列（不阻塞 publish 线程）。
-class EventBus {
+// 每个主题一个 TopicBus<Payload>：类型安全、零 JSON 开销。
+// 性能纪律（PERFORMANCE.md §2.1）：载荷是类型化 C++ 值，JSON 序列化只发生在 RPC 边界；
+// 高频主题（trace.packet）经批量订阅 + 环形缓冲，不逐包回调。
+template <typename Payload>
+class TopicBus {
 public:
-    SubscriptionId subscribe(Topic t, std::function<void(const Event&)> cb);
+    SubscriptionId subscribe(std::function<void(const Payload&)> cb);
+    // 批量投递（高频主题专用）：攒满 batch 或 flush 时一次回调
+    SubscriptionId subscribeBatched(std::function<void(const Payload* batch, size_t n)> cb,
+                                    size_t batch = 64);
     void unsubscribe(SubscriptionId id);
-    void publish(Topic t, const Event& evt);      // 入队，返回立即
+    void publish(const Payload& evt);   // 入队，返回立即
 };
 
 // ---- 线程原语 ----
@@ -600,7 +605,7 @@ public:
     bool isRunning() const;
     Result<std::vector<TracePacket>> dump(uint32_t maxCount);  // 委托 src.read
     Result<uint64_t> lostCount();                             // 溢出统计(-4002)
-    // 流式：订阅 "trace.packet" 主题
+    // 流式：TopicBus<TracePacket> 批量订阅（攒批 + 环形缓冲），见 PERFORMANCE.md §2.1
 };
 }
 ```
@@ -739,6 +744,8 @@ public:
 >
 > **载荷约定（F5）**：所有事件载荷顶层携带 `sessionId`；多核/多目标时再加 `domainId`。
 > 现在不加实现，仅约定字段存在性——将来加维度是加字段，而非改结构。
+>
+> **载荷类型（性能）**：事件载荷为类型化 C++ 值（`TopicBus<Payload>`），JSON 序列化仅在 RPC 边界发生，见 PERFORMANCE.md §2.1。
 
 ### 11.2 依赖矩阵
 
