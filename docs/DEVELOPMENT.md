@@ -4,6 +4,8 @@
 > 支持 Claude Code / Codex 通过 MCP 原生调用。
 >
 > 文档状态：v0.1（奠基版） · 适用阶段：P0–P4
+>
+> **实现顺序与接口契约见 [IMPLEMENTATION.md](IMPLEMENTATION.md)。**
 
 ---
 
@@ -93,7 +95,7 @@
 - 禁止在异步回调里抛异常（统一经事件队列中转）。
 
 **🔵 蓝级（偏好）**
-- C++17 起步，允许逐步采用 C++20；RAII 管理一切资源。
+- 基线 C++20（C++23 仅在满足触发条件时引入，见 [11.1](#111-顶层-cmake)）；RAII 管理一切资源。
 - 统一 `sixer::` 命名空间；类名 `PascalCase`，函数/变量 `camelCase`，常量 `UPPER_SNAKE`。
 - 全部代码走 CMake 单入口构建；依赖经 vcpkg/Conan 锁定。
 - 日志全部结构化（spdlog），禁止裸 `printf`/`cout` 调试。
@@ -113,7 +115,7 @@
 
 | 组件 | 选型 | 用途 | 版本策略 |
 |---|---|---|---|
-| 语言 | C++17/20 | 核心、GUI | 编译器随平台 |
+| 语言 | C++20（基线） | 核心、GUI | 编译器随平台 |
 | 构建 | CMake ≥ 3.20 | 全工程 | 锁定 |
 | 依赖管理 | vcpkg（推荐）/ Conan | 三方可移植依赖 | manifest 锁定 |
 | 序列化 | nlohmann::json | JSON-RPC / 配置 / 工程文件 | 锁定 |
@@ -733,7 +735,8 @@ class JsonRpcServer {
 可选：sixer-gui（仅 Qt 存在时）
 ```
 
-- C++ 标准：`CXX_STANDARD 17`（core 可逐步升 20）。
+- C++ 标准：`CXX_STANDARD 20`（项目基线，全 target 一致）。
+- C++23 升级触发条件（**同时**满足才考虑）：① 内部错误处理明确需要 `std::expected` 且 `tl::expected` 被证明不够；② 全部 CI 工具链（尤其 MSVC）能全量编译且 `-Werror` 不炸；③ 有实际代码验证收益，而非追求新特性。
 - 告警即错误（`-Wall -Wextra -Werror`，CI 强制）。
 - vcpkg manifest 锁定第三方；`VCPKG_MANIFEST_MODE=ON`。
 
