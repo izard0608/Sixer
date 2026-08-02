@@ -276,7 +276,7 @@ public:
     virtual std::vector<uint8_t> readMemory(addr_t addr, size_t len) = 0;
     virtual void writeMemory(addr_t addr, const uint8_t* d, size_t len) = 0;
     virtual RegBank readRegisters() = 0;
-    virtual void writeRegister(int regIdx, uint64_t v) = 0;
+    virtual void writeRegister(std::string_view name, uint64_t v) = 0;
     virtual void setBreakpoint(const Breakpoint&) = 0;
     virtual void clearBreakpoint(const Breakpoint&) = 0;
     virtual std::string executeCommand(const std::string& cmd) = 0; // telnet
@@ -295,6 +295,11 @@ public:
 class OpenOCDProcessGuard { /* ... */ };
 
 } // namespace sixer::dal
+```
+
+> **寄存器模型（架构无关）**：`RegBank` 为命名寄存器列表（`Reg{name,width,value}` + `ArchInfo`），
+> 一律按名称访问；新增架构（RISC-V 等）只改后端与 ArchInfo。完整定义见 IMPLEMENTATION.md §4.1。
+> **上帝门面提示**：`DeviceController` 新能力需改 门面+后端+Mock 三处，后端 #2 时切成能力切片。
 ```
 
 #### OpenOCD 进程状态机
@@ -348,6 +353,8 @@ struct FlashOptions {
 
 struct FlashProgress { size_t sector, totalSectors; size_t bytes, totalBytes; };
 
+// 烧写后端留缝：依赖 IProgrammer 抽象（首实现 OpenOCDProgrammer），
+// bootloader/DFU/UART-IAP 烧写只实现 IProgrammer。完整契约见 IMPLEMENTATION.md §5。
 class FlashController {
 public:
     // 异步：完成经 EventBus 广播 flash.done / flash.failed
@@ -402,8 +409,8 @@ public:
     void run();
     void halt();
     void step(StepMode m);
-    uint64_t readReg(int idx);
-    void writeReg(int idx, uint64_t v);
+    uint64_t readReg(std::string_view name);
+    void writeReg(std::string_view name, uint64_t v);
     std::vector<uint8_t> readMem(addr_t, size_t);
     void writeMem(addr_t, const std::vector<uint8_t>&);
 
@@ -461,6 +468,8 @@ public:
 ```cpp
 namespace sixer::trace {
 struct TracePacket { uint8_t port; uint64_t ts; std::vector<uint8_t> payload; };
+// trace 源留缝：依赖 ITraceSource（首实现 SwoItmSource），ETM/RISC-V trace 各自实现。
+// 完整契约见 IMPLEMENTATION.md §8。
 class TraceController {
     void start(const TraceConfig&);   // cfg: freq, ports mask
     void stop();

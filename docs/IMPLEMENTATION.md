@@ -76,6 +76,7 @@ M5 服务层（依赖 M2/M3/M4/M7 的模块 API）
 5. **接口最小化**：每个接口只列出本阶段需要的抽象；无真实双实现的抽象类不引入（`IDebuggerBackend` 是例外，因 DAL 明确要求可替换）。
 6. **事件一律异步**：状态变化经 `EventBus` 广播，不回调阻塞调用方。
 7. 所有 `Result<>` 错误码见 `DEVELOPMENT.md §9 错误码体系`。
+8. **寄存器一律按名称访问**（`std::string_view`）；索引仅作为 GDB-RDP 协议内部表示，不出 DAL。
 
 ---
 
@@ -189,12 +190,21 @@ struct TargetEvent {
     std::string detail;
 };
 
-// ---- 寄存器组（Cortex-M 首发）----
+// ---- 寄存器模型（架构无关：按名称访问，DAL 以上全部通用）----
+// 寄存器名与顺序由后端从目标描述上报（GDB-RDP 的 qXfer:features:read / 静态目标表）。
+// 新增架构（RISC-V/Xtensa/Cortex-A）只改后端与 ArchInfo，不动任何上层代码。
+struct Reg { std::string name; uint8_t width; uint64_t value; };
+struct ArchInfo {
+    std::string isa;                   // "cortex-m" | "riscv32" | ...
+    uint8_t ptrSize = 4;
+    std::vector<std::string> coreRegs; // 核心寄存器名序（含 pc/sp/xpsr…）
+};
 struct RegBank {
-    uint32_t r[16]; uint32_t xpsr;
-    uint32_t msp, psp;
-    uint32_t primask, basepri, faultmask, control;
-    uint64_t get(int idx) const; void set(int idx, uint64_t v);
+    ArchInfo arch;
+    std::vector<Reg> regs;             // 按 coreRegs 顺序
+    std::optional<uint64_t> get(std::string_view name) const; // 未知名 → nullopt
+    std::optional<uint64_t> get(size_t idx) const;
+    bool set(std::string_view name, uint64_t v);
 };
 
 // ---- 断点描述（DAL 与 Debug 共用）----
@@ -218,7 +228,7 @@ public:
     virtual std::vector<uint8_t> readMemory(uint64_t addr, size_t len) = 0;
     virtual void writeMemory(uint64_t addr, const uint8_t* data, size_t len) = 0;
     virtual RegBank readRegisters() = 0;
-    virtual void writeRegister(int idx, uint64_t value) = 0;
+    virtual void writeRegister(std::string_view name, uint64_t value) = 0;
     virtual void setBreakpoint(const Breakpoint& bp) = 0;
     virtual void clearBreakpoint(const Breakpoint& bp) = 0;
     virtual Result<std::string> executeCommand(const std::string& cmd) = 0; // telnet
@@ -245,6 +255,9 @@ public:
 };
 
 // ---- 统一门面：M2/M3/M4 只认它 ----
+// ponytail: 上帝门面——新调试能力需同步改 门面+后端+Mock 三处。
+// 单个后端可接受；后端 #2 出现时切成能力切片
+// (IExecControl/IMemoryAccess/IBreakpointMgmt/ICommandChannel)，现在不抽象。
 class DeviceController {
 public:
     Result<> connect(const TargetConfig&);
@@ -257,7 +270,7 @@ public:
     Result<std::vector<uint8_t>> readMemory(uint64_t addr, size_t len);
     Result<> writeMemory(uint64_t addr, const std::vector<uint8_t>& data);
     Result<RegBank> readRegisters();
-    Result<> writeRegister(int idx, uint64_t v);
+    Result<> writeRegister(std::string_view name, uint64_t v);
     Result<> halt(); Result<> run(); Result<> step(); Result<> reset(ResetType);
     Result<> setBreakpoint(const Breakpoint&);
     Result<> clearBreakpoint(const Breakpoint&);
@@ -283,6 +296,8 @@ public:
 ### 4.3 RDP 最小子集（S6）
 
 实现 packet：`?`（状态）· `g/G`（读/写寄存器）· `m/M`（读/写内存）· `Z0/Z1/Z2` + `z0/z1/z2`（断点）· `s`（单步）· `c`（继续）· `qSupported`（协商）。解析用 `+`/`$.../#` 帧格式，超时重发一次。
+
+寄存器名集：Cortex-M 用静态目标表；其余架构经 `qXfer:features:read` 拉取 target description 反查名称，填入 `RegBank.arch`。
 
 ### 4.4 验收
 
@@ -320,14 +335,28 @@ struct FlashInfo {
     std::vector<Bank> banks;
 };
 
+// ---- 烧写后端抽象（留缝）----
+// 未来 bootloader/DFU/UART-IAP 等不经过调试器的烧写方式，只实现本接口，
+// 不触碰 DAL 与 DebugSession。首实现为基于 OpenOCD 的 OpenOCDProgrammer。
+class IProgrammer {
+public:
+    virtual ~IProgrammer() = default;
+    virtual Result<FlashInfo> getFlashInfo() = 0;
+    virtual Result<> program(const FlashOptions& opt,
+                             std::function<void(const FlashProgress&)> onProgress) = 0;
+    virtual Result<> verify(const FlashOptions& opt) = 0;
+    virtual void cancel() = 0;                // 扇区边界生效
+};
+
+class OpenOCDProgrammer final : public IProgrammer { /* 走 dal::DeviceController 命令通道 */ };
+
 class FlashController {
 public:
+    explicit FlashController(std::unique_ptr<IProgrammer> programmer);
     void program(const FlashOptions& opt);   // 异步。进度→"flash.progress"，结果→"flash.done"/"flash.failed"
     void cancel();                            // 幂等；扇区边界生效，绝不在擦除中途断线
     Result<> verify(const std::string& imagePath);          // 同步校验
     Result<FlashInfo> getFlashInfo();         // 缓存扇区表
-
-    // 内部实现用到的镜像解析（对上层隐藏，可单测）
 };
 
 } // namespace sixer::flash
@@ -460,7 +489,7 @@ public:
 
     // 寄存器/内存（透传 DAL + 附加一致性校验）
     Result<dal::RegBank> readRegisters();
-    Result<> writeRegister(int idx, uint64_t v);
+    Result<> writeRegister(std::string_view name, uint64_t v);
     Result<std::vector<uint8_t>> readMemory(uint64_t addr, size_t len);
     Result<> writeMemory(uint64_t addr, const std::vector<uint8_t>& data);
 
@@ -549,12 +578,27 @@ struct TracePacket {
     std::vector<uint8_t> payload;
 };
 
+// ---- trace 源抽象（留缝）----
+// SWO/ITM 是首实现；ETM、RISC-V trace、JLink RTT 各自实现本接口并归一化为 TracePacket。
+class ITraceSource {
+public:
+    virtual ~ITraceSource() = default;
+    virtual Result<> start(const TraceConfig&) = 0;
+    virtual Result<> stop() = 0;
+    virtual bool isRunning() const = 0;
+    virtual Result<std::vector<TracePacket>> read(uint32_t maxCount) = 0; // 增量读取
+    virtual Result<uint64_t> lostCount() = 0;
+};
+
+class SwoItmSource final : public ITraceSource { /* 经 dal 收 SWO 流，独立读线程解析 ITM 包 */ };
+
 class TraceController {
 public:
+    explicit TraceController(std::unique_ptr<ITraceSource> src);
     Result<> start(const TraceConfig&);
     Result<> stop();
     bool isRunning() const;
-    Result<std::vector<TracePacket>> dump(uint32_t maxCount);  // 快照
+    Result<std::vector<TracePacket>> dump(uint32_t maxCount);  // 委托 src.read
     Result<uint64_t> lostCount();                             // 溢出统计(-4002)
     // 流式：订阅 "trace.packet" 主题
 };
@@ -692,6 +736,9 @@ public:
 | `target.probeLost` | DeviceController | 服务层 | `{}` |
 
 > 服务层把上述主题统一转发为 JSON-RPC `notify`；客户端可订阅任意子集。
+>
+> **载荷约定（F5）**：所有事件载荷顶层携带 `sessionId`；多核/多目标时再加 `domainId`。
+> 现在不加实现，仅约定字段存在性——将来加维度是加字段，而非改结构。
 
 ### 11.2 依赖矩阵
 
