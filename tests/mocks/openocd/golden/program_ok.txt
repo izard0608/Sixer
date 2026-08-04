@@ -1,0 +1,10 @@
+target halted due to debug-request, current mode: Thread
+xPSR: 0x01000000 pc: 0x08001234 msp: 0x20001000
+** Programming Started **
+auto erase enabled
+wrote 131072 bytes from file build/demo.elf in 3.124563s (40.967 KiB/s)
+** Programming Finished **
+** Verify Started **
+verified 129844 bytes in 0.563241s (225.097 KiB/s)
+** Verified OK **
+shutdown command invoked

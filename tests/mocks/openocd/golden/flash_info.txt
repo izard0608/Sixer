@@ -1,0 +1,4 @@
+#0 : stm32f1x at 0x08000000, size 0x00020000, buswidth 0, chipwidth 0
+	#  0: 0x00000000, size 0x00000400, buswidth 0, chipwidth 0
+	#  1: 0x00000400, size 0x00000400, buswidth 0, chipwidth 0
+	#  2: 0x00000800, size 0x00000400, buswidth 0, chipwidth 0

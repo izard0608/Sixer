@@ -1,0 +1,4 @@
+target halted due to debug-request, current mode: Thread
+xPSR: 0x01000000 pc: 0x08001234 msp: 0x20001000
+** Programming Started **
+Error: couldn't open file build/demo.elf

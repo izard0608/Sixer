@@ -41,12 +41,26 @@ target_compile_options(sixer_util PRIVATE -Wall -Wextra -Werror -O2)
 target_link_libraries(sixer_util PUBLIC Threads::Threads)
 
 # =====================================================================
+# M1 设备抽象层 DAL（依赖 M8 基础设施）
+# =====================================================================
+add_library(sixer_dal STATIC
+  src/core/dal/TargetConfig.h
+  src/core/dal/TargetEvent.h
+  src/core/dal/RegisterBank.h
+  src/core/dal/Breakpoint.h
+  src/core/dal/TelnetParser.h
+  src/core/dal/TelnetParser.cpp
+)
+target_link_libraries(sixer_dal PUBLIC sixer_util)
+target_compile_options(sixer_dal PRIVATE -Wall -Wextra -Werror -O2)
+
+# =====================================================================
 # 单元测试（纯逻辑，无需硬件）
 # =====================================================================
 enable_testing()
-foreach(t error json eventbus log pool)
+foreach(t error json eventbus log pool telnet_parser register_bank)
   add_executable(test_${t} tests/unit/test_${t}.cpp)
-  target_link_libraries(test_${t} PRIVATE sixer_util)
+  target_link_libraries(test_${t} PRIVATE sixer_util sixer_dal)
   target_compile_options(test_${t} PRIVATE -Wall -Wextra -Werror -O2)
   add_test(NAME test_${t} COMMAND test_${t})
 endforeach()
