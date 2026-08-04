@@ -18,8 +18,8 @@ namespace sixer::log {
     } // namespace
 
     /// @brief 将 sixer 日志级别枚举映射为 spdlog 等价级别。
-    /// @note 使用静态局部数组 + 索引映射，O(1) 且无分支。
     spdlog::level::level_enum Logger::ToSpdlog(Level lv) {
+        // 静态局部数组 + 索引映射，O(1) 无分支。
         static constexpr spdlog::level::level_enum kMap[] = {
             spdlog::level::trace, spdlog::level::debug, spdlog::level::info,
             spdlog::level::warn, spdlog::level::err};

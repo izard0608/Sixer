@@ -1,13 +1,18 @@
 #pragma once
 /// @file Strand.h
-/// @brief 串行化执行器 — asio::strand 语义的轻量实现。
+/// @brief 串行化执行器 — 同一 Strand 上 Post 的任务严格按 FIFO 顺序串行执行。
 ///
-/// 同一 Strand 上通过 Post 提交的任务严格按 FIFO 顺序串行执行，不会并发。
-/// 用于同模块内操作排队（IMPLEMENTATION.md §3.1），如 FlashController 的状态变更。
+/// 使用示例：
+/// @code
+///   ThreadPool pool(4);
+///   Strand strand(pool);
+///   strand.Post([] { step1(); });
+///   strand.Post([] { step2(); }); // step2 必在 step1 之后执行
+///   auto wrapped = strand.Wrap([] { do_work(); });
+///   pool.Submit(wrapped);         // 经 Strand 串行化
+/// @endcode
 ///
-/// @note 任务内阻塞会占住执行该任务的 ThreadPool 工作线程（非协程模型）。
-/// @note 本实现非 asio 的完整 strand（不含 executor 语义、dispatch/post 双路径），
-///   仅提供"排队 + 串行"核心语义。
+/// @note 任务内阻塞会占住 ThreadPool 工作线程（非协程模型）。
 
 #include <deque>
 #include <functional>
@@ -19,22 +24,10 @@
 namespace sixer::util {
 
     /// @brief 串行化执行器：绑定一个 ThreadPool，所有任务在该池上按序执行。
-    ///
-    /// 使用示例：
-    /// @code
-    ///   ThreadPool pool(4);
-    ///   Strand strand(pool);
-    ///   strand.Post([] { step1(); });
-    ///   strand.Post([] { step2(); }); // step2 必在 step1 之后执行
-    ///   auto wrapped = strand.Wrap([] { do_work(); });
-    ///   pool.Submit(wrapped);         // 经 Strand 串行化
-    /// @endcode
     class Strand {
     public:
-        // 工作原理：
-        // - Post 将任务追加到内部队列，若此前队列为空则向 ThreadPool 提交一个 Drain。
-        // - Drain 循环持锁取任务、解锁执行，新 Post 在 Drain 期间直接追加到队尾，无需重新提交。
-        // - 任务执行期间不持锁，因此新 Post 可无阻塞入队。
+        // Post 追加到队列；若队列原为空则向 ThreadPool 提交 Drain。
+        // Drain 持锁取任务→解锁执行→循环；执行期间不持锁，新 Post 直接入队无需重新提交。
 
         /// @brief 创建 Strand，绑定指定线程池。
         /// @param pool 任务实际执行所在的线程池引用，生命周期必须长于本 Strand。
@@ -75,10 +68,8 @@ namespace sixer::util {
         }
 
     private:
-        /// @brief 队列排出循环：从队列头部不断取出任务执行，直到队列为空。
-        ///
-        /// 执行期间持锁仅在取出任务瞬间（锁 → 取 → 解锁 → 执行 → 锁 → 取下一条），
-        /// 因此新 Post 的任务能在当前循环中被消费而无需重新向 ThreadPool 提交。
+        // 从队列头部不断取任务执行直到空。加锁仅在取任务瞬间，
+        // 新 Post 任务能在当前循环中被消费而无需重新提交 ThreadPool。
         void Drain() {
             for (;;) {
                 std::function<void()> fn;
@@ -95,14 +86,10 @@ namespace sixer::util {
             }
         }
 
-        /// @brief 绑定的线程池引用。
-        ThreadPool& pool_;
-        /// @brief 保护 queue_ 和 running_ 的互斥体。
-        std::mutex mutex_;
-        /// @brief FIFO 任务队列。
-        std::deque<std::function<void()>> queue_;
-        /// @brief 当前是否有 Drain 正在执行。
-        bool running_ = false;
+        ThreadPool& pool_;                             // 绑定的线程池引用
+        std::mutex mutex_;                             // 保护 queue_ 和 running_
+        std::deque<std::function<void()>> queue_;      // FIFO 任务队列
+        bool running_ = false;                         // 当前是否有 Drain 正在执行
     };
 
 } // namespace sixer::util
