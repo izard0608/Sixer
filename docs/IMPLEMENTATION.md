@@ -178,18 +178,18 @@ namespace sixer::dal {
 struct TargetConfig {
     std::string backend = "openocd";        // 预留: "jlink"
     std::string executable;                 // openocd 可执行路径
-    std::vector<std::string> openocdArgs;   // {"-f","interface/...","-f","target/..."}
-    uint16_t telnetPort = 4444;
-    uint16_t gdbPort = 3333;
-    uint32_t adapterSpeedHz = 2000000;
-    std::chrono::milliseconds connectTimeout{30000};
-    std::chrono::milliseconds cmdTimeout{30000};
+    std::vector<std::string> openocd_args;   // {"-f","interface/...","-f","target/..."}
+    uint16_t telnet_port = 4444;
+    uint16_t gdb_port = 3333;
+    uint32_t adapter_speed_hz = 2000000;
+    std::chrono::milliseconds connect_timeout{30000};
+    std::chrono::milliseconds cmd_timeout{30000};
 };
 
 // ---- 目标事件（DAL → 上层）----
 struct TargetEvent {
-    enum class Type { Connected, Disconnected, Halted, Resumed,
-                      BreakpointHit, TraceOverflow, ProbeLost, Error };
+    enum class Type { kConnected, kDisconnected, kHalted, kResumed,
+                      kBreakpointHit, kTraceOverflow, kProbeLost, kError };
     Type type;
     uint64_t pc = 0;              // halted / breakpoint 时
     std::string detail;
@@ -201,12 +201,12 @@ struct TargetEvent {
 struct Reg { std::string name; uint8_t width; uint64_t value; };
 struct ArchInfo {
     std::string isa;                   // "cortex-m" | "riscv32" | ...
-    uint8_t ptrSize = 4;
-    std::vector<std::string> coreRegs; // 核心寄存器名序（含 pc/sp/xpsr…）
+    uint8_t ptr_size = 4;
+    std::vector<std::string> core_regs; // 核心寄存器名序（含 pc/sp/xpsr…）
 };
 struct RegBank {
     ArchInfo arch;
-    std::vector<Reg> regs;             // 按 coreRegs 顺序
+    std::vector<Register> regs;             // 按 core_regs 顺序
     std::optional<uint64_t> get(std::string_view name) const; // 未知名 → nullopt
     std::optional<uint64_t> get(size_t idx) const;
     bool set(std::string_view name, uint64_t v);
@@ -214,11 +214,11 @@ struct RegBank {
 
 // ---- 断点描述（DAL 与 Debug 共用）----
 struct Breakpoint {
-    enum class Kind { Software, Hardware, ReadWatch, WriteWatch };
-    uint64_t addr; uint32_t length = 2; Kind kind = Kind::Software;
+    enum class Kind { kSoftware, kHardware, kReadWatch, kWriteWatch };
+    uint64_t addr; uint32_t length = 2; Kind kind = Kind::kSoftware;
 };
 
-enum class ResetType { Soft, Hard };
+enum class ResetKind { kSoft, kHard };
 
 // ---- 调试器后端抽象：新调试器（JLink/pyOCD）只需实现本接口 ----
 class IDebuggerBackend {
@@ -229,7 +229,7 @@ public:
     virtual void halt() = 0;
     virtual void resume() = 0;
     virtual void step() = 0;
-    virtual void reset(ResetType t) = 0;
+    virtual void reset(ResetKind t) = 0;
     virtual std::vector<uint8_t> readMemory(uint64_t addr, size_t len) = 0;
     virtual void writeMemory(uint64_t addr, const uint8_t* data, size_t len) = 0;
     virtual RegBank readRegisters() = 0;
@@ -253,10 +253,10 @@ public:
 };
 
 // ---- telnet 输出解析（红级约束落地：禁止原始文本出 DAL）----
-struct CmdResult { bool ok; std::string stdout_; std::string stderr_; int code; };
-class CmdResultParser {
+struct TelnetResponse { bool ok; std::string output; std::string error_text; int code; };
+class TelnetOutputParser {
 public:
-    static Result<CmdResult> parse(const std::string& raw);
+    static Result<TelnetResponse> parse(const std::string& raw);
 };
 
 // ---- 统一门面：M2/M3/M4 只认它 ----
@@ -664,7 +664,7 @@ struct ProjectFile {
     struct Target { std::string mcu; std::string flashBank; } target;
     struct Toolchain { std::string compiler; std::string objcopy; } toolchain;
     struct Image { std::string elf, hex, bin; } image;
-    struct OpenOcd { std::vector<std::string> config; uint32_t adapterSpeedHz; } openocd;
+    struct OpenOcd { std::vector<std::string> config; uint32_t adapter_speed_hz; } openocd;
     struct Trace { uint32_t swoFreq; std::vector<int> ports; } trace;
     nlohmann::json extra;         // 未知字段保留，向前兼容
 };

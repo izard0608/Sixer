@@ -61,8 +61,47 @@ Claude Code / Codex 通过 MCP 消费同样的能力。硬件能力全部收敛�
 
 ## 5. 开发约定
 
+### 5.1 命名（Google C++ Style）
+
+| 类别 | 规则 | 示例 |
+|---|---|---|
+| 类型名（class/struct/enum/using） | PascalCase | `TargetConfig`, `EventBus`, `ResetKind` |
+| 函数/方法名 | PascalCase | `Parse()`, `Get()`, `Set()` |
+| 变量名（含 struct 成员） | snake_case | `openocd_args`, `core_regs`, `ptr_size` |
+| 枚举值 | kPascalCase | `kConnected`, `kSoftware`, `kHalted` |
+| 常量（constexpr/static const） | kPascalCase | `kErrTimeout`, `kRpcParseError` |
+| 宏 | UPPER_SNAKE_CASE | `SIXER_LOGI`, `CHECK` |
+| 命名空间 | snake_case（可嵌套） | `sixer::dal`, `sixer::util` |
+| 文件名 | PascalCase（项目惯例） | `TargetConfig.h`, `TelnetParser.cpp` |
+| class 成员变量 | snake_case + 尾后 `_` | `level_`, `dispatcher_started_` |
+| struct 成员变量 | snake_case，**不加**尾后 `_` | `code`, `error_text`, `pc` |
+
+### 5.2 Doxygen 注释规范
+
+- **目标**：读者看完 doxygen 后即知道该实体的用途与用法，无需查阅开发文档。
+- **写什么**：功能描述、前置条件、参数含义、返回值语义、使用示例（`@code`）。
+- **禁止写在 doxygen**（`///`）里的内容：
+  - 设计原理/架构决策（写进 IMPLEMENTATION.md / DEVELOPMENT.md）
+  - 指向开发文档的引用（如 "见 §4.1"）
+  - 非功能性的标签输出（如 "插件输出"、"提示词相关"）
+- **写在行内注释**（`//`）里的内容：性能备注（`ponytail:`）、安全边界、已知上限、设计简化说明。
+
+示例：
+```cpp
+/// @brief 按名称查找寄存器值。
+/// @param name 寄存器名（如 "pc", "r0", "xpsr"）。
+/// @return 找到则返回寄存器值；未知名返回 std::nullopt。
+[[nodiscard]] std::optional<uint64_t> Get(std::string_view name) const {
+    // ponytail: O(n) 线性搜索。寄存器数 > 200 时换 unordered_map。
+    for (const auto& r : regs)
+        if (r.name == name) return r.value;
+    return std::nullopt;
+}
+```
+
+### 5.3 其他约定
+
 - **文件路径**：本仓库所有文件操作用**绝对 Windows 路径**（盘符 + 反斜杠，如 `E:\MyProjects\Sixer\...`）。
-- **命名**：统一 `sixer::` 命名空间；类 `PascalCase`、函数/变量 `camelCase`、常量 `UPPER_SNAKE`。
 - **错误**：业务方法返回 `Result<T>`；禁止跨模块抛异常；异步回调禁止抛异常。
 - **事件**：typed 值 + 异步广播；高频主题用批量订阅，禁逐包 JSON。
 - **刻意简化**：用 `ponytail:` 注释标注（含已知上限与升级触发条件），不悄悄简化。
