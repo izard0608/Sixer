@@ -108,6 +108,32 @@ Claude Code / Codex 通过 MCP 消费同样的能力。硬件能力全部收敛�
 - **测试**：非平凡逻辑必须带自检 `demo()`/单测；解析器/EventBus 需 benchmark（PERFORMANCE.md §4）。
 - **契约同步**：改接口契约 → 同步 DEVELOPMENT/IMPLEMENTATION/FRAMEWORK 三份 + 必要时 knowledge/。
 
+### 5.4 文档写作假设（读者画像）
+
+本项目的 `docs/knowledge/` 和 `src/core/util/README.md` 面向以下读者画像编写。
+所有文档的深度、术语解释、类比选择必须对齐此假设。
+
+| 维度 | 假设 | 对文档的要求 |
+|---|---|---|
+| **嵌入式工具链** | 用过 STM32CubeMX + CLion + Keil 联合开发机器人项目 | 知道什么是芯片型号/调试器/烧写；不需要解释 CubeMX 是什么。**但不知道 Keil 背后的调试协议、Flash 算法** |
+| **C++** | 熟悉 C++17 及以下的非多线程常用语法（模板、RAII、move 语义、STL 容器） | 不需要解释 `std::vector`/`std::variant`/`std::function`。需要解释 C++20 新特性（如 `std::jthread`、`std::span`）和本项目用到的高级模板技巧 |
+| **多线程** | 用过 RTOS（FreeRTOS 等），理解任务/信号量/互斥量的概念，但**没有用过 C++ 标准库的多线程设施** | 从 RTOS 概念桥接：`std::thread` ≈ task，`std::mutex` ≈ mutex，`std::condition_variable` ≈ task notification。需要解释 C++ 特有的 RAII 锁（`std::lock_guard`）和原子操作 |
+| **Cortex-M 原理** | **不熟悉**。没用过 GDB、没用过 OpenOCD | Cortex-M 寄存器/异常/调试组件、Flash 物理特性、GDB-RDP 协议、DWARF/ELF 格式都必须从零解释。可以用 STM32 的熟悉概念（如向量表 = 中断向量表）做桥接 |
+| **第三方 C++ 库** | **没用过** spdlog、nlohmann/json、Capstone、asio。**没用过** vcpkg/Conan | 每个第三方库首次出现时必须解释"它是什么、为什么用它"。vcpkg 的 manifest 模式必须解释"和 Keil 的 pack 管理有什么区别" |
+| **CMake** | 只会用 IDE 自动生成的 CMakeLists.txt | 本项目手写的 CMake 语法必须加注释解释。`target_link_libraries`/`target_compile_options` 的 PUBLIC vs PRIVATE 区别要说明 |
+| **MCP / AI 协议** | **没有自己搭建过** MCP server | MCP 是什么、Host/Server/Client 的角色、和 JSON-RPC 的关系都要从零解释 |
+| **C++ GUI** | 没有用 C++ 写过 GUI，但用过其他语言（Python Qt / C# / Web） | 不需要解释"什么是事件循环"，但需要解释 C++ GUI 的线程安全约束（UI 线程 vs 后台线程）和渲染框架选型理由 |
+| **RTOS** | 使用过，理解任务/抢占/临界区的基本概念 | 可以用 RTOS 概念做多线程的桥接。**不需要**深入 RTOS 内核实现细节 |
+
+> **核心写作原则**：文档应该让一个"用过 STM32CubeMX+Keil 做机器人、写 C++17 裸机/RTOS 代码、没用过 GDB/OpenOCD/现代 C++ 生态库"的工程师能够独立理解 Sixer 的每个模块。
+
+### 5.5 文档写作规范补充
+
+- **术语首次出现必须解释**：即使读者用过 STM32，也要在第一次提到 SWD/JTAG、FPB、DWT 时给一句话定义。
+- **桥接优先**：解释新概念时先找读者已知的概念做类比。例如：OpenOCD ≈ "Keil 的调试驱动但开源可脚本化"；GDB-RDP ≈ "调试器和芯片之间的串口协议"。
+- **库的引入要交代动机**：不能只说"用 spdlog 做日志"——要说"spdlog 是一个 C++ 日志库，类似 Python 的 logging，我们用它而非 `printf` 是因为它可以按级别过滤、输出到文件、带时间戳和模块标签"。
+- **CMake 注释从零写**：每个 `target_*` 命令都用行内注释说明它做了什么、PUBLIC/PRIVATE 的含义。
+
 ---
 
 ## 6. 工作协议

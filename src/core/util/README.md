@@ -1,30 +1,33 @@
 # util — Sixer 基础设施库
 
 本目录包含 Sixer 全项目共用的基础组件：错误处理、日志、事件总线、线程工具。
-如果你是 C++ 新手或对多线程不熟悉，本文档从零开始解释每个组件。
+
+**面向读者**：用过 STM32CubeMX + Keil 做机器人开发，写 C++17 裸机/RTOS 代码，用过 FreeRTOS
+的任务/信号量但没接触过 C++ 标准库的多线程设施，没用过 spdlog / nlohmann / vcpkg。
 
 **目录**
 
 - [速览：每个文件做什么](#速览每个文件做什么)
 - [1. 错误处理：Error / Result\<T\> / Status](#1-错误处理error--resultt--status)
 - [2. 错误码表：ErrorCodes.h](#2-错误码表errorcodesh)
-- [3. 日志：Logger / SIXER_LOGI](#3-日志logger--sixer_logi)
-- [4. 什么是"线程"（如果你不熟悉）](#4-什么是线程如果你不熟悉)
-- [5. 线程池：ThreadPool](#5-线程池threadpool)
-- [6. 串行执行器：Strand](#6-串行执行器strand)
-- [7. 事件总线：EventBus](#7-事件总线eventbus)
-- [8. JSON 别名：Json.h](#8-json-别名jsonh)
+- [3. 你用过的库：spdlog、nlohmann、vcpkg 简介](#3-你用过的库spdlognlohmannvcpkg-简介)
+- [4. 日志：Logger / SIXER_LOGI](#4-日志logger--sixer_logi)
+- [5. 从 RTOS 到 C++ 线程](#5-从-rtos-到-c-线程)
+- [6. 线程池：ThreadPool](#6-线程池threadpool)
+- [7. 串行执行器：Strand](#7-串行执行器strand)
+- [8. 事件总线：EventBus](#8-事件总线eventbus)
+- [9. JSON 别名：Json.h](#9-json-别名jsonh)
 
 ---
 
 ## 速览：每个文件做什么
 
-| 文件 | 一句话 | 多线程？ |
+| 文件 | 一句话 | 涉及多线程？ |
 |---|---|---|
-| `Error.h` | 统一的"操作成功/失败"结果容器 | 否 |
+| `Error.h` | 统一的"操作成功/失败"结果容器，替代 try-catch | 否 |
 | `ErrorCodes.h` | 全项目错误码常量表（-1001, -2001...） | 否 |
 | `Json.h` | `nlohmann::json` 的别名，方便未来换库 | 否 |
-| `Log.h` / `Log.cpp` | 带模块标签的结构化日志，底层用 spdlog | 安全（spdlog 包了） |
+| `Log.h` / `Log.cpp` | 带模块标签的结构化日志，底层用 spdlog | 安全（spdlog 内部包了） |
 | `ThreadPool.h` | 固定数量的工作线程，排队执行任务 | 是 |
 | `Strand.h` | 保证一组任务按顺序执行，不会同时跑 | 是 |
 | `EventBus.h` | 发布-订阅消息通道：A 发消息，B/C/D 收 | 是（无锁） |
@@ -35,73 +38,71 @@
 
 ### 1.1 为什么不直接用异常（try-catch）？
 
-Sixer 全局禁用 C++ 异常（编译选项 `-fno-exceptions`）。原因是：
+Sixer 全局禁用 C++ 异常（编译选项 `-fno-exceptions`）。在嵌入式/系统编程中：
 
-- 嵌入式/系统编程里，异常会导致不可预测的代码膨胀和控制流跳转
-- 跨模块抛异常 + 异步回调会出大问题
-- 每个错误都**显式处理**，代码读起来更清晰——没有"这段代码可能从哪里飞出去"的焦虑
+- 异常会导致代码膨胀和不可预测的控制流跳转——类似 RTOS 里 ISR 中不能做的事
+- 跨模块抛异常 + 异步回调（中断/事件）会出大问题
+- 每个错误都**显式处理**——像 RTOS 任务检查返回值一样，清晰可控
 
 ### 1.2 Error — 错误本身
 
 ```cpp
 struct Error {
-    int code;          // 错误码，负值。如 -1001 表示"OpenOCD 启动失败"
+    int code;            // 错误码，负值。如 -1001 表示"OpenOCD 启动失败"
     std::string message; // 人类可读的描述（英文）
-    Json data;          // 附带的详细信息。如：{"sector": 12, "expected": "0xAB"}
+    Json data;           // 附带的详细信息。如：{"sector": 12, "expected": "0xAB"}
 };
 ```
 
-`data` 字段是一个嵌入式开发的特殊需求：烧写校验失败时，不只告诉用户"失败了"，还告诉 AI 或上层逻辑**哪个扇区**、**期望什么值**、**实际读到什么值**。这样 Claude Code 等 AI 客户端可以直接诊断问题。
+`data` 字段是嵌入式场景的特殊需求：烧写校验失败时，不只说"失败了"，还告诉**哪个扇区**、**期望什么值**、**实际读到什么值**。这样上层（AI、CLI、GUI）可以直接拿到结构化诊断信息。
 
 ### 1.3 Result\<T\> — 操作的结果容器
 
-`Result<T>` 只有两种状态：**成功**（持有 T 类型的值）或**失败**（持有 Error）。
+`Result<T>` 只有两种状态：**成功**（持有 T 类型值）或**失败**（持有 Error）。
 
 ```cpp
-// --- 返回成功 ---
+// 返回成功
 Result<int> r = Result<int>::Ok(42);
 
-// --- 返回失败 ---
+// 返回失败：错误码 + 消息
 Result<int> r = Result<int>::Fail(kErrTimeout, "connection timed out");
 
-// --- 使用 ---
-if (r.IsOk()) {            // 或 if (r)
-    int value = r.Value(); // 取出成功值
+// 使用：先检查，再取值
+if (r.IsOk()) {            // 或 if (r) —— 类似 RTOS 里检查 pdPASS
+    int value = r.Value(); // 安全取出
 } else {
     Error& e = r.GetError();
     printf("错误码: %d, 消息: %s\n", e.code, e.message.c_str());
 }
 ```
 
-**重要规则**：调用 `Value()` 之前**必须先**检查 `IsOk()`。如果 Result 是失败的而你调了 `Value()`，debug 模式下会触发断言崩溃（告诉你写错了），release 模式下行为未定义。这是一个"犯错立刻暴露"的设计。
+**重要规则**：`Value()` 之前必须检查 `IsOk()`。如果 Result 是失败的而你调了 `Value()`——debug 模式断言触发（像 HardFault 立刻暴露），release 模式行为未定义。这是一个"犯错立刻暴露"的设计。
 
-`TakeValue()` 和 `Value()` 的区别：
-- `Value()` — 返回引用，Result 仍然持有该值，可以继续读
-- `TakeValue()` — 把值**移动**出来，调用后 Result 处于未定义状态（类似"取走"）
+`TakeValue()` vs `Value()`：
+- `Value()` — 返回引用，Result 仍然持有该值
+- `TakeValue()` — 把值**移动**出来（类似 `std::move`），调用后不要再访问
 
 ### 1.4 Status — 无返回值的 Result
 
-有些操作只需要报告"成功"或"失败"，不需要返回数据（比如 `connect()`、`disconnect()`）。这时候用 `Status`：
-
 ```cpp
-Status s = doSomething();
+Status s = doSomething(); // 像 FreeRTOS 的 xTaskCreate 返回 pdPASS/pdFAIL
 if (!s) {
-    // 失败，查看 s.GetError()
+    // 失败了，查看 s.GetError()
 }
 ```
 
-`Status` 就是 `Result<std::monostate>` 的别名。`std::monostate` 等价于"空"。
+`Status` = `Result<std::monostate>`（`std::monostate` = 空占位类型，类似 `void` 但可实例化）。
 
 ---
 
 ## 2. 错误码表：ErrorCodes.h
 
-按千位数字分段，一眼看出错误来自哪个层：
+按千位数字分段，像 STM32 的 IRQ 编号按外设分类一样：
 
 | 范围 | 所属层 | 举例 |
 |---|---|---|
 | -32700 ~ -32600 | JSON-RPC 标准 | `kRpcParseError = -32700` |
-| -1xxx | 传输 / DAL | `kErrOpenocdStart = -1001` |
+| -1xxx | 传输 / DAL 层 | `kErrOpenocdStart = -1001` |
 | -2xxx | 目标设备 | `kErrTargetNotConnected = -2001` |
 | -3xxx | 烧写 | `kErrImageInvalid = -3001` |
 | -4xxx | Trace / Profiler | `kErrBufferOverflow = -4002` |
@@ -110,12 +111,26 @@ if (!s) {
 
 ---
 
-## 3. 日志：Logger / SIXER_LOGI
+## 3. 你用过的库：spdlog、nlohmann、vcpkg 简介
 
-### 3.1 基本用法
+本项目用了几个你可能没接触过的第三方 C++ 库。一句话说明：
+
+| 库 | 是什么 | 类比 |
+|---|---|---|
+| **spdlog** | C++ 日志库 | 类似 RTOS 里你自己写的 `log_printf()`，但支持按级别过滤（TRACE→ERROR）、自动加时间戳、同时输出到控制台和文件、线程安全 |
+| **nlohmann/json** | C++ JSON 解析/生成库 | 类似 Python 的 `json` 模块。`nlohmann::json j; j["key"] = value;` 即可创建 JSON，不用手拼字符串 |
+| **vcpkg** | C++ 包管理器 | 类似 STM32CubeMX 的固件包管理器（Firmware Package），但是管理 C++ 库的。`vcpkg.json`（manifest 模式）= 声明"本工程需要 spdlog v1.x、nlohmann v3.x"，`vcpkg install` 自动下载编译 |
+| **Capstone** | 反汇编引擎 | 把二进制机器码翻译成汇编指令字符串。支持 ARM/Thumb/Thumb-2/x86/... |
+| **asio** | 异步网络库 | TCP/WebSocket/串口通信，事件驱动模型（向一个 `io_context` 注册回调，有数据到了自动调你——类似中断服务例程） |
+
+---
+
+## 4. 日志：Logger / SIXER_LOGI
+
+### 4.1 基本用法
 
 ```cpp
-// 最常用：格式化日志（用 {} 做占位符，类似 Python 的 f-string）
+// 最常用：格式化日志（spdlog 用 {} 占位，类似 Python f-string，不是 printf 的 %s）
 SIXER_LOGI("flash", "writing sector {} of {}", 3, 12);
 // 输出: [1785832256] [info] [sixer] flash: writing sector 3 of 12
 
@@ -123,304 +138,243 @@ SIXER_LOGW("dal", "retry {} / {}", attempt, maxRetries);
 SIXER_LOGE("trace", "buffer overflow! dropped {}", lostCount);
 ```
 
-五级日志宏：
+五级日志，和 RTOS 里你习惯的"调试开关"类似但更精细：
 
-| 宏 | 级别 | 用途 |
+| 宏 | 级别 | 什么时候用 |
 |---|---|---|
-| `SIXER_LOGT(scope, ...)` | Trace | 最详细的调试信息（默认不输出） |
+| `SIXER_LOGT(scope, ...)` | Trace | 恨不得每一步都打出来（默认关闭） |
 | `SIXER_LOGD(scope, ...)` | Debug | 开发调试信息 |
-| `SIXER_LOGI(scope, ...)` | Info | 正常运行时的重要事件（启动/停止/连接） |
-| `SIXER_LOGW(scope, ...)` | Warn | 警告（重试/降级/接近上限） |
-| `SIXER_LOGE(scope, ...)` | Error | 错误（操作失败但程序继续运行） |
+| `SIXER_LOGI(scope, ...)` | Info | 正常事件：启动/停止/连接/烧写完成 |
+| `SIXER_LOGW(scope, ...)` | Warn | 告警：重试/降级/接近上限——程序还能跑但值得关注 |
+| `SIXER_LOGE(scope, ...)` | Error | 错误：操作失败但程序不崩溃 |
 
-### 3.2 scope 参数
+### 4.2 scope 参数
 
-`scope` 是一个固定字符串，标记日志来自哪个模块。合法值：`dal`、`debug`、`flash`、`trace`、`profiler`、`server`、`mcp`、`project`。
+`scope` 是一个固定字符串，标记日志来自哪个模块：`dal`、`debug`、`flash`、`trace`、`profiler`、`server`、`mcp`、`project`。类似 RTOS 里你给不同任务打标签。
 
-### 3.3 为什么 Logf 在格式化前判定级别
+### 4.3 为什么 SIXER_LOGD 在热路径也无开销
 
-`SIXER_LOGD` 在 debug 构建外默认不输出。但如果不加特殊处理，格式化字符串（`fmt::format`）本身有开销。`Logf` 的模板在调用 `fmt::format` **之前**先读一个原子变量检查级别——如果级别不够，整条日志零开销返回。这意味着你可以在热路径（每秒调用几万次的循环）里放心写 `SIXER_LOGD`，不影响性能。
+`Logf` 模板在调用 spdlog 做字符串格式化**之前**先读一个原子变量检查级别——级别不够就直接返回，字符串不格式化。类似 RTOS 里 `#if DEBUG_ENABLED` 的编译期开关，但这是运行时可调、且零开销。
 
-### 3.4 测试用：SetSink
+### 4.4 测试用：SetSink
 
-单元测试不想往控制台刷日志时，注入自定义回调：
+单元测试不想往控制台刷日志时可以注入自定义回调：
 
 ```cpp
 Logger::Instance().SetSink([](const Entry& e) {
-    // 把日志存到 vector<string> 里，测试完断言内容
+    // 测试代码把日志存到 vector 里，跑完断言内容
 });
 ```
 
 ---
 
-## 4. 什么是"线程"（如果你不熟悉）
+## 5. 从 RTOS 到 C++ 线程
 
-在继续阅读 ThreadPool / Strand / EventBus 之前，先花 3 分钟理解线程。
+如果你用过 FreeRTOS，多线程的核心概念你应该已经熟悉了。下面是从 RTOS 到 C++ std::thread 的对照表：
 
-### 4.1 现实类比
+| FreeRTOS 概念 | C++ 等价 | 关键区别 |
+|---|---|---|
+| `xTaskCreate(task, ...)` | `std::thread t(task)` | C++ 线程创建即运行，没有"先创建再启动"的两步 |
+| `xSemaphoreCreateMutex()` | `std::mutex m` | 用法几乎一样：`lock → 访问 → unlock` |
+| `taskENTER_CRITICAL()` | `std::lock_guard lock(m)` | **RAII 锁**——构造时自动 lock，离开 `{}` 作用域自动 unlock。不用担心忘记解锁 |
+| `xTaskNotifyWait()` / `ulTaskNotifyTake()` | `std::condition_variable cv` | `cv.wait(lock, predicate)` 阻塞等条件满足；`cv.notify_one()` 唤醒一个等待者 |
+| `xSemaphoreGiveFromISR()` | 无直接等价（C++ 线程不是 ISR） | C++ 标准的并发设施假设你在线程上下文，不区分 ISR vs 任务 |
 
-想象一个餐厅：
+### 5.1 数据竞争（data race）
 
-- **单线程**：一个服务员。点菜 → 上菜 → 结账，一件事做完才做下一件。简单，但客人多了就慢。
-- **多线程**：多个服务员。1 号服务员给 A 桌点菜的同时，2 号给 B 桌结账。快，但需要协调——两个服务员不能同时修改同一张账单。
-
-### 4.2 核心概念
-
-```cpp
-#include <thread>
-
-void cook() { /* 做菜 */ }
-
-std::thread t1(cook);  // 启动一个新线程执行 cook()
-// 此时主线程和 t1 线程在**同时运行**
-
-t1.join();  // 等待 t1 结束（主线程在此阻塞）
-```
-
-### 4.3 数据竞争（data race）—— 多线程的头号问题
+和 RTOS 里两个任务同时写一个全局变量一样，C++ 多线程也有这个问题：
 
 ```cpp
-int counter = 0;
+int counter = 0; // 全局变量，两个线程同时 ++ 可能丢计数
 
-// 线程 A                    线程 B
-counter = counter + 1;      counter = counter + 1;
-```
-
-如果 A 和 B 同时执行，结果可能是 1 而不是 2。因为 `counter = counter + 1` 实际分三步：读 → 加 → 写。两个线程的步骤可能交错。
-
-**解决方案**：用 `std::mutex`（互斥锁）保护共享数据。
-
-```cpp
+// 解决：用 std::mutex（和 RTOS mutex 一样）
 std::mutex mtx;
-int counter = 0;
-
-// 线程 A                              线程 B
-{ std::lock_guard lock(mtx);           { std::lock_guard lock(mtx);
-  counter = counter + 1;                 counter = counter + 1;
-}                                      }
+{ 
+    std::lock_guard lock(mtx); // 构造 = lock，离开作用域 = unlock
+    counter++; 
+}
 ```
 
-`std::lock_guard` 在构造时自动加锁、在离开 `{}` 作用域时自动解锁（RAII）。同一时刻只有一个线程能进入被保护的区域，其他线程在外等待。
+### 5.2 RAII 锁为什么重要
 
-### 4.4 condition_variable（条件变量）—— "等到某事发生再干活"
+FreeRTOS 里：`taskENTER_CRITICAL(); do_work(); taskEXIT_CRITICAL();`
+问题：如果 `do_work()` 中途 return 或提前退出，你忘了 `taskEXIT_CRITICAL()` → 死锁。
+
+C++ 的 `std::lock_guard` 解决了这个问题：锁的 unlock 在析构函数里，无论从哪条路径离开 `{}` 块，析构函数必定执行 → 锁必定释放。这就是 RAII 在多线程里最实用的体现。
+
+### 5.3 condition_variable — 任务通知的 C++ 版
 
 ```cpp
 std::mutex mtx;
 std::condition_variable cv;
 bool data_ready = false;
 
-// 等待线程                             // 通知线程
-std::unique_lock lock(mtx);             { std::lock_guard lock(mtx);
-cv.wait(lock, [&]{                        data_ready = true;
+// 等待方（≈ xTaskNotifyWait）          // 通知方（≈ xTaskNotify）
+std::unique_lock lock(mtx);            { std::lock_guard lock(mtx);
+cv.wait(lock, [&]{                       data_ready = true;
     return data_ready;                  }
 });                                      cv.notify_one();
-// 此处 data_ready 一定为 true
+// data_ready 必为 true
 ```
 
-`cv.wait(lock, predicate)` 阻塞当前线程，直到谓词返回 `true`。这避免了不停轮询 CPU 的"忙等"。
+`cv.wait(lock, predicate)` 做三件事：1) 原子地 unlock + 进入睡眠 2) 被 notify 唤醒 3) 重新 lock。这个"原子性"在 RTOS 里是由内核保证的，C++ 标准库也保证。
 
 ---
 
-## 5. 线程池：ThreadPool
+## 6. 线程池：ThreadPool
 
-### 5.1 为什么需要线程池
+### 6.1 为什么需要线程池
 
-每次创建/销毁 `std::thread` 有几百微秒的内核开销。如果你的程序需要频繁做小任务，创建线程反而比做任务还慢。线程池**预创建**一批线程，任务来了丢进队列，线程取走执行，线程本身不销毁。
+和裸机/RTOS 不同，桌面程序频繁创建/销毁 `std::thread` 有内核开销（类似 FreeRTOS 里你不想动态创建/删除任务，而是一开始创建好）。线程池**预创建**固定数量线程，任务来了丢进队列——线程取任务执行但不退出。
 
-### 5.2 用法
+### 6.2 用法
 
 ```cpp
 #include "core/util/ThreadPool.h"
 using sixer::util::ThreadPool;
 
-ThreadPool pool(4);  // 4 个工作线程。传 0 则自动取 CPU 核心数
+ThreadPool pool(4); // 4 个工作线程。传 0 则自动取 CPU 核心数
 
-// 提交任务（线程安全，可从任意线程调用）
-pool.Submit([] {
-    printf("我在某个工作线程上执行\n");
-});
+// 提交任务——线程安全，可从任意线程调用
+pool.Submit([] { doHeavyComputation(); });
+pool.Submit([] { processData(); });
 
-pool.Submit([] {
-    doHeavyComputation();
-});
-
-// pool 析构时：等所有已提交任务跑完，线程退出
-```
-
-### 5.3 内部如何工作
-
-```
- Submit(task)
-     │
-     ▼
-┌─────────────┐      ┌──────────────┐
-│  任务队列    │◄────│ 工作线程 #1   │  不断从队列取任务执行
-│ [t3][t2][t1]│◄────│ 工作线程 #2   │
-│  (FIFO)     │◄────│ 工作线程 #3   │
-└─────────────┘ 取走 └──────────────┘
-```
-
-- 队列是 `std::deque<std::function<void()>>`（双端队列）
-- 加任务时：`lock → push_back → notify_one`（唤醒一个线程）
-- 取任务时：`wait（等通知）→ pop_front → unlock → 执行`
-- 停止时：所有线程在 `stop_ && queue_.empty()` 条件满足后退出
-
-### 5.4 注意事项
-
-- 提交的任务**不能抛异常**（`-fno-exceptions` 下抛了就是 `std::terminate`，程序直接挂）
-- 任务里不要做`std::this_thread::sleep_for(10秒)`——会占住一个工作线程，其他排队的任务等着
-- 当前是单一全局队列 + 全局锁（`ponytail:` 标记）。如果日后吞吐量是瓶颈，会升级为无锁 work-stealing 池
-
----
-
-## 6. 串行执行器：Strand
-
-### 6.1 问题场景
-
-假设你有一个设备连接对象，它有两个方法 `sendCommand()` 和 `readResponse()`。这两个方法操作同一个 socket。如果线程 A 调 `sendCommand()` 的同时线程 B 调 `readResponse()`，socket 状态就乱了。
-
-你需要的不是"更多线程"，而是**保证这两个操作不会同时执行**——一个操作做完，下一个才能开始。
-
-这就是 Strand 做的事：**串行化**。
-
-### 6.2 用法
-
-```cpp
-ThreadPool pool(4);
-Strand deviceStrand(pool);  // 创建一个串行执行器，绑定线程池
-
-// 三个任务保证按序执行，不会并发
-deviceStrand.Post([] { sendCommand("halt"); });
-deviceStrand.Post([] { readResponse();       });
-deviceStrand.Post([] { sendCommand("run");   });
-
-// Wrap：把一个函数"串行化包装"，得到的包装函数可以传给任何异步接口
-auto safeHandler = deviceStrand.Wrap([] {
-    handleEvent();  // 无论谁在什么线程调用 safeHandler，handleEvent 都在 Strand 上串行执行
-});
+// pool 析构时：等所有已提交任务跑完，线程退出（类似 vTaskDelete 前等任务完成）
 ```
 
 ### 6.3 内部如何工作
 
 ```
-Post(task3)
-Post(task2)
-Post(task1)  ← 第一个任务触发 Drain 提交到 ThreadPool
+Submit(task)
      │
      ▼
-┌──────────────┐      ┌──────────────┐
-│  任务队列     │      │              │
-│ [t3][t2][t1] │─────►│ 工作线程     │  循环取任务 → 解锁 → 执行 → 加锁取下一个
-│  (FIFO)      │      │              │  执行期间不持锁！
-└──────────────┘      └──────┬───────┘
-                             │
-                             ▼
-                      ┌──────────────┐
-                      │ 线程池线程   │
-                      │ 执行 t1,     │
-                      │ 然后 t2,     │
-                      │ 然后 t3      │
-                      └──────────────┘
+┌─────────────┐      ┌──────────────┐
+│  任务队列    │◄────│ 工作线程 #1   │ 循环取任务执行
+│ [t3][t2][t1]│◄────│ 工作线程 #2   │
+│  (FIFO)     │◄────│ 工作线程 #3   │
+└─────────────┘ 取走 └──────────────┘
 ```
 
-关键设计：
-- **执行期间不持锁**：Drain 在加锁取任务后立刻解锁，然后执行。这样新 Post 可以无等待地往队列加任务。
-- **队列空时设 `running_ = false`**：下一个 Post 看到 `running_ == false`，会重新提交 Drain 到线程池。
-- 同一 Strand 上的所有任务**总是在同一个线程池上执行**，但不保证是**同一个**线程（池里的任意空闲线程都可以执行下一个任务）。
+- 加任务：`lock → push_back → notify_one`（唤醒一个线程）
+- 取任务：`cv.wait（等通知）→ pop_front → unlock → 执行`。**执行期间不持锁**，其他线程可以同时入队/出队。
+- 停止：`stop_ && queue_.empty()` → 所有线程退出
+
+当前是单一全局队列 + 全局锁（`ponytail:` 标记）。如果日后吞吐量不足，升级为无锁 work-stealing 池——类似 RTOS 里多队列调度替代单队列。
+
+### 6.4 注意事项
+
+- 提交的任务**不能抛异常**（`-fno-exceptions` 下抛了 = 直接 `std::terminate`，程序挂）
+- 任务别 sleep 太久——会占住工作线程（类似 RTOS 里低优先级任务阻塞高优先级需要的资源）
+- 析构时**会等所有已提交任务跑完**才退出，不是强杀
 
 ---
 
-## 7. 事件总线：EventBus
+## 7. 串行执行器：Strand
 
-### 7.1 概念
+### 7.1 问题场景
 
-`EventBus` 是**发布-订阅（Pub-Sub）**模式的实现。
+假设你有一个 `DeviceController` 对象，它有 `sendCommand()` 和 `readResponse()` 两个方法，都是操作同一个 socket（就像两个 FreeRTOS 任务操作同一个 UART）。如果线程 A 调 `sendCommand()` 的同时线程 B 调 `readResponse()`，socket 状态就乱了。
+
+你需要的是保证"这两个操作不会同时执行"——一个做完下一个才能开始。这就是 Strand。
+
+### 7.2 用法
+
+```cpp
+ThreadPool pool(4);
+Strand deviceStrand(pool); // 串行执行器，绑定线程池
+
+// 三个任务保证按序执行——永远不并发
+deviceStrand.Post([] { sendCommand("halt"); });
+deviceStrand.Post([] { readResponse();       });
+deviceStrand.Post([] { sendCommand("run");   });
+
+// Wrap：把函数"串行化包装"
+auto safeHandler = deviceStrand.Wrap([] {
+    handleEvent(); // 无论谁调 safeHandler，handleEvent 都在 Strand 上串行执行
+});
+```
+
+### 7.3 执行期间不持锁
+
+Drain 循环的关键设计：加锁取任务 → **解锁** → 执行任务 → 加锁取下一个。这和 RTOS 里"拿消息→出临界区→处理消息"的模式一样——执行期间其他线程可以向队列添加任务，不需要等当前任务完成。
+
+---
+
+## 8. 事件总线：EventBus
+
+### 8.1 概念
+
+`EventBus` 是**发布-订阅（Pub-Sub）**模式。类似 RTOS 里的消息队列，但：
+- 一个发布者发消息，**多个**订阅者同时收到（RTOS 队列是一对一）
+- 发布者和订阅者完全解耦——谁在听、有多少人听，发布者不知道也不关心
 
 ```
-发布者（Producer）          事件总线            订阅者（Consumer）
-                                                    ┌──────────┐
-    Publish(event)  ─────►  ┌──────────┐  ────────►│ 订阅者 A  │
-                            │ 环形缓冲  │  ────────►│ 订阅者 B  │
-                            └──────────┘  ────────►│ 订阅者 C  │
-                                                    └──────────┘
+发布者                    事件总线                  订阅者
+Publish(event) ──► ┌──────────────┐ ──► 订阅者 A 的 callback
+                   │   环形缓冲    │ ──► 订阅者 B 的 callback  
+                   └──────────────┘ ──► 订阅者 C 的 callback
 ```
 
-- 发布者只管把事件往总线里丢，不知道谁在听
-- 订阅者注册回调后，每次事件都会被调用
-- 发布者和订阅者完全解耦——可以动态加减订阅者
+Sixer 中的典型场景：`DeviceController` 发布 `TargetEvent`（目标暂停/断点/探针丢失），`DebugSession` 和 GUI 各自订阅——但它们之间没有直接依赖。
 
-Sixer 中的典型场景：`DeviceController` 发布 `TargetEvent`（目标暂停/断点命中/探针丢失），`DebugSession` 和 GUI 各自订阅。
-
-### 7.2 两种订阅方式
+### 8.2 两种订阅方式
 
 ```cpp
 #include "core/util/EventBus.h"
 using sixer::util::EventBus;
 
 struct TracePacket { uint64_t ts; uint8_t port; std::vector<uint8_t> payload; };
+EventBus<TracePacket> bus(4096); // 环形容量 4096
 
-EventBus<TracePacket> bus(4096); // 环形缓冲容量 4096
-
-// --- 方式 1：逐包订阅（普通频率） ---
+// 方式 1：逐包订阅（普通频率）
 auto id1 = bus.Subscribe([](const TracePacket& p) {
     printf("port %d @ %llu\n", p.port, p.ts);
 });
 
-// --- 方式 2：批量订阅（高频路径推荐） ---
+// 方式 2：批量订阅（高频路径推荐——trace 每秒几万包时用这个）
 auto id2 = bus.SubscribeBatched([](const TracePacket* batch, size_t count) {
-    for (size_t i = 0; i < count; ++i)
-        process(batch[i]);
-}, 64);  // 攒够 64 个或端突发 flush 时回调一次
+    for (size_t i = 0; i < count; ++i) process(batch[i]);
+}, 64); // 攒够 64 个回调一次
 
-// --- 发布（拷贝或移动） ---
+// 发布（拷贝版/移动版）
 bus.Publish(TracePacket{...});
 bus.Publish(std::move(packet)); // 避免拷贝
 
-// --- 取消订阅 ---
-bus.Unsubscribe(id1);
+// 退订
+bus.Unsubscribe(id1); // 返回后保证该回调不再被调用
 ```
 
-### 7.3 为什么高频路径要用批量订阅
+### 8.3 环形缓冲与无锁入队
 
-逐包订阅 = 每发布一个事件 → 调用一次回调函数。如果事件频率是每秒 10 万个，回调开销（函数调用 + 虚拟表查找等）会吃掉大量 CPU。
-
-批量订阅 = 攒 64 个事件 → 调用一次回调，传一个数组指针。64 次函数调用变成 1 次，在 trace 场景下这是性能关键。
-
-### 7.4 环形缓冲（无锁队列的简易理解）
-
-`EventBus` 内部不是普通的 `deque`，而是一个**无锁环形缓冲**（lock-free ring buffer）。
+内部是一个**无锁环形缓冲**（Vyukov 算法变体），不使用 `std::mutex`：
 
 ```
  ┌───┬───┬───┬───┬───┬───┬───┬───┐
- │ 0 │ 1 │ 2 │ 3 │ 4 │ 5 │ 6 │ 7 │  槽位（Slot），预分配 4096 个
+ │ 0 │ 1 │ 2 │ 3 │ 4 │ 5 │ 6 │ 7 │  槽位（默认 4096 个）
  └───┴───┴───┴───┴───┴───┴───┴───┘
    ▲                       ▲
-   │                       │
-  read（消费者）          write（生产者）
+   read（消费者）          write（生产者，原子 CAS 认领）
 ```
 
-- 发布者用原子 CAS（Compare-And-Swap）认领一个槽位，写入事件
-- 消费者（单独的派发线程）从 `read` 位置取走事件，发给所有订阅者
-- 如果环满了（生产者追上了消费者），**直接丢弃并递增 `Dropped()` 计数器**——绝不阻塞发布线程
+- 生产者用原子 CAS（Compare-And-Swap，不可打断的"读-改-写"指令）认领槽位
+- 消费者是单独一条派发线程，从 `read` 位置取事件，分发给订阅者
+- 环满了？**直接丢弃并递增 `Dropped()` 计数器**——像 RTOS 队列满时的行为，绝不阻塞调用方
 
-这是 Vyukov 经典单生产者多消费者算法的变体。关键是：**Publish 永不阻塞**。在高频 trace 场景下，宁可丢数据也不能让发布线程卡住，否则影响 OpenOCD 通信。
+### 8.4 关键行为约定
 
-### 7.5 关键行为约定
-
-- `Publish` 环满时丢弃并递增 `Dropped()`——**不阻塞**调用线程
-- `Unsubscribe` 返回后，该订阅者的回调**保证不再被调用**
-- 析构时：设置 `stop_` → 唤醒派发线程 → join → 回收环中未消费的事件
-- 无订阅者时：`Publish` 直接丢弃（不浪费 CPU 放环里）
-- 批量订阅的端突发处理：即使队列里只有 3 个事件（不足 batch=64），也会在本次派发末尾 flush
+- `Publish` 永不阻塞——适合从中断/时间关键路径调用
+- `Unsubscribe` 返回后，回调保证不再被调用
+- 无订阅者时 `Publish` 直接丢弃
+- 批量订阅端突发处理：哪怕队列只剩 3 个事件（不足 batch=64），也会在派发末尾 flush 掉
 
 ---
 
-## 8. JSON 别名：Json.h
+## 9. JSON 别名：Json.h
 
 ```cpp
 namespace sixer {
-    using Json = nlohmann::json;
+    using Json = nlohmann::json; // nlohmann::json → 统一别名
 }
 ```
 
-全项目使用 `sixer::Json` 而非裸 `nlohmann::json`。唯一的目的是方便未来切换 JSON 库——只改这一行，不用全局替换。热路径禁止 JSON 序列化（序列化只在 RPC 和日志边界发生）。
+全项目用 `sixer::Json` 而非裸 `nlohmann::json`。唯一目的：未来要换 JSON 库（如出于性能或许可原因）时只改这一行。**热路径禁止 JSON 序列化**——序列化只在 RPC 和日志边界发生。
