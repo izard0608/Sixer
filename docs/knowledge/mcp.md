@@ -1,69 +1,104 @@
-# MCP（Model Context Protocol）知识（M5 AI 集成）
+# MCP 知识（M5 AI 集成）
 
-MCP 是 Claude Code / Codex 等 AI 代理调用外部工具的标准协议。本项目让 AI 能直接烧写、调试、抓 profile 的核心通道。**本协议 2026 年处于大改期，以下标注 ⚠️ 的内容以官方文档为准。**
+## 0. 如果你不熟悉：AI 怎么操作硬件？
 
-## 1. 概念
+Claude Code 或 Codex 是一个 AI 编程代理——它能读代码、写代码，但它**不能直接操作硬件**。它需要一套"工具"来烧写芯片、读内存、设断点。
 
-MCP 是 JSON-RPC 2.0 之上定义的一层协议，角色：
+**MCP（Model Context Protocol）**就是 AI 代理调用外部工具的标准协议。你可以理解为"AI 世界的 JSON-RPC"。Sixer 的 McpAdapter 就是一个翻译层——把 AI 的 MCP 调用翻译成 Sixer 核心的 JSON-RPC 方法。
 
-| 角色 | 说明 |
-|---|---|
-| **Host** | AI 代理（Claude Code、Codex）——发起方 |
-| **Server** | 提供工具/资源/提示（本项目 = McpAdapter） |
-| **Client** | 夹在中间的协议客户端（一般由 SDK 提供） |
+```
+Claude Code ──MCP──► McpAdapter ──JSON-RPC──► sixer-core ──telnet──► OpenOCD ──SWD──► 芯片
+```
 
-三大原语：
+> ⚠️ MCP 规范在 2026 年处于大改期。以下内容以当前规范为准，具体以官方文档为准。
 
-| 原语 | 说明 | 本项目映射 |
+---
+
+## 1. 核心概念
+
+| 概念 | 说明 | Sixer 对应 |
 |---|---|---|
-| **Tools** | 可执行操作，需 `call_tool` | `flash_program`、`read_memory`、`set_breakpoint`… |
-| **Resources** | 可读数据（文件/文档/变量） | 目标信息、工程文件、trace 快照 |
-| **Prompts** | 可复用的提示模板 | 可选 |
+| **Tools**（工具） | AI 可执行的**操作**：烧写、读内存、设断点 | `flash_program`、`read_memory`、`set_breakpoint` |
+| **Resources**（资源） | AI 可**读取**的数据：目标信息、工程文件 | 芯片型号、工程配置、trace 快照 |
+| **Prompts**（提示模板） | 可复用的提示词 | 可选，首版不实现 |
 
-## 2. 传输（两种都要实现）
+### 工具调用的生命周期
 
-- **stdio**：Server 作为子进程，JSON-RPC 走 stdin/stdout。本地首选，简单。
-- **Streamable HTTP**（⚠️ 取代旧的 SSE 传输）：Server 是 HTTP 服务，`POST /mcp` 交换 JSON-RPC，支持长轮询/SSE 流式响应。
+```
+1. AI 看到 tools/list：知道有哪些工具可用
+2. AI 决定"我需要烧写" → tools/call("flash_program", {image: "app.elf"})
+3. McpAdapter 转发 → JSON-RPC flash.program → sixer-core
+4. 烧写完毕 → 结果逐层返回
+```
 
-## 3. 协议流程（⚠️ 生命周期变更）
+---
 
-**旧流程（≤2025）**：
-`initialize` → `notifications/initialized` → `tools/list` → `tools/call` …
+## 2. 传输方式
 
-**2026 大改（⚠️ 以官方为准）**：
-- 移除 `initialize` 握手，改为**无状态模型**：协议版本/能力经 `_meta` 每请求携带。
-- 新增 `server/discover`（发现可用 server）。
-- **MRTR**（Multi Round-Trip Request）：用多个往返的响应取代 server 发起调用。
-- `roots`、`sampling`、`logging` 正式废弃（有 12 个月过渡窗）。
+| 方式 | 说明 | 适用场景 |
+|---|---|---|
+| **stdio** | McpAdapter 作为子进程启动，JSON-RPC 走 stdin/stdout | 本地使用，最简单 |
+| **Streamable HTTP** | McpAdapter 是 HTTP 服务，`POST /mcp` 交换 JSON-RPC | 远程/IDE 插件 |
 
-**对项目的意义**：正因为规范在动，McpAdapter 必须基于官方 SDK（TS/Python）构建，让 SDK 跟随规范；C++ 核心只承诺 JSON-RPC 契约，不跟随 MCP 变更。这是 DEVELOPMENT.md 第一性原理第 4 条。
+首版两种都要支持。
 
-## 4. 工具调用（tools）
+---
 
-Server 声明工具 schema（`tools/list`），Host 调用（`tools/call`）。关键点：
+## 3. 2026 年协议变更（⚠️ 注意）
 
-- **工具描述**：`description` + `instructions` 是 AI 决定何时用、危险在哪的唯一依据。烧写/复位类工具描述必须写明"会擦除目标 flash / 会复位目标"。
-- **结构化参数**：AI 按 JSON schema 填参，服务端再校验（双保险）。
-- **结果**：返回结构化 JSON（不是文本），错误带 code/message/data 供 AI 诊断。
-- **进度/长时间操作**：用 `progress` 通知（⚠️ 2026 可能变更为 MRTR 语义）。
+| 变更 | 说明 |
+|---|---|
+| 移除 `initialize` 握手 | 改为无状态模型，协议版本每请求带 |
+| `server/discover` | 新增：发现可用的 MCP server |
+| MRTR | Multi Round-Trip Request：多轮响应取代 server 主动调用 |
+| `roots`/`sampling`/`logging` 废弃 | 12 个月过渡期后移除 |
 
-## 5. 鉴权与权限（本项目安全模型）
+**对 Sixer 的意义**：正因为规范在动，McpAdapter 必须基于**官方 SDK**（Python 或 TypeScript 版本）构建，让 SDK 跟着规范更新。C++ 核心只承诺 JSON-RPC 契约，不跟 MCP 规范变更。这是 Sixer 架构的核心决策。
+
+---
+
+## 4. 安全模型
+
+三层防护：
 
 | 层级 | 机制 |
 |---|---|
-| 传输级 | Bearer token（Streamable HTTP）；stdio 天然本地 |
-| 工具级 | Host 侧审批：Codex `approval_mode` / Claude Code per-tool 审批 |
-| 审计 | Server 侧记录"谁、何时、调了哪个工具、参数摘要" |
+| **传输级** | Bearer token 鉴权——不知道 token 发不了请求 |
+| **工具级** | Host 侧审批——Claude Code 每次危险操作弹窗确认 |
+| **审计级** | Server 记录"谁、何时、调了哪个工具、参数是什么" |
 
-- 危险操作（flash_program、target_reset）默认"每次确认"；只读（read_memory）可 auto。见 DEVELOPMENT.md §7.4 矩阵。
+危险操作（`flash_program`：会擦除芯片、`target_reset`：会复位目标）标记为"需确认"。只读操作（`read_memory`、`read_registers`）可设为自动通过。
 
-## 6. 客户端配置（两份都要给出示例）
+---
+
+## 5. McpAdapter 设计
+
+```
+MCP Host (Claude/Codex) ◄──MCP──► McpAdapter (Python, 官方 SDK) ◄──JSON-RPC──► sixer-core
+```
+
+- **职责**：`tools/list` ↔ RPC 方法列表的一对一映射 + 描述注入 + 结果转换
+- **工具描述是关键**：AI 根据 `description` 字段判断"什么时候该用这个工具、有什么副作用"。烧写工具的描述必须写明"会擦除目标 Flash"
+- **日志走 stderr**：McpAdapter 的日志只能走 stderr 或文件。stdin/stdout 是 MCP 协议通道，不能污染
+- **token 通过环境变量传递**：`SIXER_TOKEN`，不硬编码在配置里
+
+---
+
+## 6. 客户端配置示例
 
 ### Claude Code
 
 ```json
 // ~/.claude.json 或项目 .mcp.json
-{ "mcpServers": { "sixer": { "command": "python", "args": ["mcp/server.py"], "env": {} } } }
+{
+  "mcpServers": {
+    "sixer": {
+      "command": "python",
+      "args": ["mcp/server.py"],
+      "env": {"SIXER_TOKEN": "${SIXER_TOKEN}"}
+    }
+  }
+}
 ```
 
 ### Codex
@@ -73,35 +108,27 @@ Server 声明工具 schema（`tools/list`），Host 调用（`tools/call`）。�
 [mcp_servers.sixer]
 command = "python"
 args = ["mcp/server.py"]
-enabled_tools = ["read_memory", "read_registers", "flash_program"]
-default_tools_approval_mode = "auto"     # 只读默认
+
 [mcp_servers.sixer.tools.flash_program]
-approval_mode = "approve"                # 危险操作强制人工
+approval_mode = "approve"     # 危险操作强制人工确认
+
+[mcp_servers.sixer.tools.read_memory]
+approval_mode = "auto"        # 只读操作自动通过
 ```
 
-## 7. 本项目 McpAdapter 设计
+---
 
-```
-MCP Host (Claude/Codex) ◄─MCP─► McpAdapter (Python/TS, 官方 SDK) ◄─JSON-RPC─► sixer-core
-```
+## 7. 常见坑
 
-- 职责：`tool schema ↔ RPC 方法` 一一映射 + 描述注入 + 结果转换。
-- 传输：stdio（本地）+ Streamable HTTP（远程/IDE 插件）。
-- **不实现**：无状态化/`server/discover`/MRTR 等协议机制——交给 SDK。
-- 工具清单与映射维护在 `mcp/tools.yaml`（单一事实源），生成 schema 与文档。
+1. **不要手写 MCP 协议层**：规范 2026 年多次破坏性变更，手写必亡。永远跟官方 SDK。
+2. **工具描述决定 AI 行为**：危险操作的描述含糊 → AI 误用。必须写明副作用和前置条件。
+3. **stdio 退出清资源**：McpAdapter 进程退出时释放 OpenOCD 连接——这是 Host 启停 server 的正常流程。
+4. **stdout 只走协议数据**：任何日志走 stderr 或文件，否则 MCP 协议解析出错。
+5. **超时**：Codex 默认 `tool_timeout_sec = 60s`。烧写大固件可能超时——长操作要报进度。
 
-## 8. 常见坑
+## 8. 权威出处
 
-1. **协议易变**：2026 规范多次破坏性变更；**不要手写 MCP 协议层**，永远跟官方 SDK。
-2. **描述文本决定 AI 行为**：危险操作描述含糊 → AI 误用；写清副作用与前置条件。
-3. **超时**：Host 有 `tool_timeout_sec`（Codex 默认 60s）；烧写可能超时，长操作要报进度或用异步任务。
-4. **stdio 生命周期**：Host 启停 server；退出时清资源（释放 OpenOCD）。
-5. **stdin/stdout 只走协议**：McpAdapter 的一切日志走 stderr/文件，否则污染协议流。
-6. **token 传递**：stdio 下经 env 传递（`SIXER_TOKEN`），不硬编码在配置里。
-
-## 9. 权威出处
-
-- MCP 规范：https://modelcontextprotocol.io （规范、SDK 分档）
-- Claude Code MCP 文档（anthropic 官方 docs）
+- MCP 规范：https://modelcontextprotocol.io
+- Claude Code MCP 文档：Anthropic 官方文档
 - Codex MCP 文档：https://developers.openai.com/codex/mcp
-- 官方 SDK 仓库：modelcontextprotocol/*-sdk（TS/Python）
+- 官方 SDK：modelcontextprotocol/python-sdk、modelcontextprotocol/typescript-sdk

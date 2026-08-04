@@ -1,94 +1,146 @@
-# JSON-RPC 与传输知识（M5 服务层）
+# JSON-RPC 知识（M5 服务层）
 
-核心服务暴露的契约是 JSON-RPC 2.0，走 TCP（JSON Lines）与 WebSocket 双传输。这里是与本实现直接相关的协议细节。
+## 0. 如果你不熟悉：什么是 RPC？
 
-## 1. JSON-RPC 2.0 消息
+**RPC（Remote Procedure Call）= 远程过程调用**。简单说：像调用本地函数一样调用远程服务。
+
+```cpp
+// 本地调用：
+int result = add(1, 2);
+
+// 远程调用（RPC）：背后是网络消息
+// 客户端发: {"method": "add", "params": [1, 2]}
+// 服务端回: {"result": 3}
+```
+
+Sixer 是一个**headless 服务**——GUI、CLI、AI 代理都在进程外，通过网络协议和核心服务通信。这个通信协议就是 **JSON-RPC 2.0**。
+
+---
+
+## 1. JSON-RPC 2.0 消息格式
 
 ### 请求
+
 ```json
-{ "jsonrpc": "2.0", "id": 1, "method": "flash.program", "params": { "image": "app.elf" } }
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "flash.program",
+  "params": {"image": "firmware.elf"}
+}
 ```
-- `id`：数字/字符串，请求方回显。**通知**（无需回复）省略 `id`。
+
+| 字段 | 说明 |
+|---|---|
+| `jsonrpc` | 固定 `"2.0"` |
+| `id` | 数字或字符串，请求方用来关联回复。**通知**（不需要回复）时省略 |
+| `method` | 方法名，如 `flash.program`、`target.halt` |
+| `params` | 参数，可以是对象 `{}` 或数组 `[]` |
 
 ### 成功响应
+
 ```json
-{ "jsonrpc": "2.0", "id": 1, "result": { "ok": true } }
+{"jsonrpc": "2.0", "id": 1, "result": {"ok": true, "bytes": 131072}}
 ```
 
-### 错误响应（统一结构）
+### 错误响应
+
 ```json
-{ "jsonrpc": "2.0", "id": 1, "error": { "code": -32602, "message": "Invalid params", "data": {...} } }
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "error": {
+    "code": -3001,
+    "message": "Image file is invalid",
+    "data": {"file": "firmware.elf", "reason": "ELF header corrupt"}
+  }
+}
 ```
 
 ### 标准错误码
 
 | code | 含义 |
 |---|---|
-| `-32700` | Parse error（非法 JSON） |
-| `-32600` | Invalid Request |
-| `-32601` | Method not found |
-| `-32602` | Invalid params |
-| `-32603` | Internal error |
-| `-32000…-32099` | 服务端自定义（我们扩展为业务错误码区间） |
+| `-32700` | 解析错误：发来的不是合法 JSON |
+| `-32600` | 无效请求：缺少必要字段 |
+| `-32601` | 方法未找到：方法名未注册 |
+| `-32602` | 参数无效：参数类型/数量不匹配 |
+| `-32603` | 内部错误（兜底，不应长期出现） |
 
-约定：本项目业务错误码用负域扩展（DEVELOPMENT.md §9），`result` 恒为结构化成功体，错误信息进 `error.data`。
+Sixer 把自己的业务错误码（-1xxx 到 -6xxx）也放在 `error.code` 里，和标准错误码一起统一处理。
 
-### 批量
-`params` 为数组的数组即可批量；本项目首版**不支持批量**（保持简单）。
+---
 
 ## 2. 传输层
 
-### 2.1 TCP / JSON Lines
+### TCP / JSON Lines
 
-- 每条消息一行 JSON，`\n` 分隔，UTF-8。
-- 简单可靠；无头信息，鉴权走消息内字段或握手期。
+一条消息 = 一行 JSON，`\n` 分隔，UTF-8 编码。简单可靠。
 
-### 2.2 WebSocket
+```
+{"jsonrpc":"2.0","id":1,"method":"target.halt","params":{}}\n
+{"jsonrpc":"2.0","id":1,"result":{"pc":"0x08001234"}}\n
+```
 
-- 标准 WebSocket 帧承载 JSON 文本消息。
-- 需要子协议 `jsonrpc`（或自定义 `sixer.jsonrpc`）。
-- 客户端库（Qt WebSockets / 浏览器）友好。
+### WebSocket
 
-### 选择
-- CLI 脚本用 TCP（`nc`/`curl` 简单）。
-- GUI / 浏览器 / 高并发推送用 WebSocket。
+标准 WebSocket 帧承载 JSON 文本。浏览器和 GUI 客户端更友好。首版双传输都支持：CLI 走 TCP，GUI 走 WebSocket。
+
+---
 
 ## 3. 鉴权
 
-- **Bearer token**：HTTP 语义 `Authorization: Bearer <token>`（WebSocket 握手头或首条消息 `_meta.token`）。
-- token 首次启动随机生成，写 `~/.sixer/token`（0600）。
-- 鉴权失败统一 `-5001`。
+- **Bearer Token**：第一次启动时随机生成，写到 `~/.sixer/token`（仅 owner 可读，权限 0600）
+- TCP：握手后第一条消息携带 token
+- WebSocket：握手头 `Authorization: Bearer <token>`
+- 鉴权失败 → `-5001`
 
-## 4. 事件推送 / 订阅（本项目扩展）
+---
 
-JSON-RPC 本身无推送。本项目约定：
+## 4. 事件推送（本项目对 JSON-RPC 的扩展）
 
-- 客户端发通知 `rpc.subscribe`：`{ "topics": ["flash.progress", "debug.stateChanged"] }`。
-- 服务端广播：`{ "jsonrpc": "2.0", "method": "flash.progress", "params": {...} }`（无 `id` 的通知）。
-- 退订：`rpc.unsubscribe`。
-- 事件载荷顶层带 `sessionId`（多核再加 `domainId`）——IMPLEMENTATION.md §11.1 约定。
+JSON-RPC 本身只定义了"请求→响应"，没有"服务端主动推消息"的能力。Sixer 扩展了通知机制：
 
-## 5. 服务端实现要点（JsonRpcServer）
+### 订阅
 
-- asio 跑两个 acceptor（TCP + WebSocket），共享 `io_context` 线程池。
-- 解析层：按行/帧拆消息 → `nlohmann::json` → 校验 `jsonrpc:"2.0"`。
-- 路由：`registerMethod(name, handler)`，未注册返回 `-32601`。
-- **handler 约定**：handler 返回 `sixer::Result<json>`；内部错误统一转错误响应；禁止裸抛异常（-6001）。
-- **并发**：读写目标类方法串行化（Strand）；只读缓存方法可并行。
-- **背压**：事件队列满时丢通知并计数，不阻塞业务线程（对应 trace 的 `lostCount` 思想）。
-- 健康检查：`system.ping` 返回 `{pong}`，供 CLI/CI 探测。
+```
+客户端 → 服务端: {"jsonrpc":"2.0", "method":"rpc.subscribe", "params":{"topics":["flash.progress","debug.stateChanged"]}}
+```
+
+### 服务端推送（通知，无 id）
+
+```
+服务端 → 客户端: {"jsonrpc":"2.0", "method":"flash.progress", "params":{"sector":3,"totalSectors":12}}
+```
+
+### 退订
+
+```
+客户端 → 服务端: {"jsonrpc":"2.0", "method":"rpc.unsubscribe", "params":{"topics":["flash.progress"]}}
+```
+
+---
+
+## 5. 服务端实现要点
+
+- **传输**：asio 跑 TCP acceptor + WebSocket acceptor，共享线程池
+- **解析**：按行（TCP）或帧（WebSocket）拆消息 → `nlohmann::json` 解析 → 校验 `jsonrpc: "2.0"`
+- **路由**：`registerMethod("flash.program", handler)`，未注册返回 `-32601`
+- **Handler 约定**：返回 `sixer::Result<Json>`；内部异常统一转 `error` 响应；禁止裸抛异常
+- **并发**：修改设备状态的方法串行化（Strand），只读方法可并行
+- **背压**：事件队列满时丢弃通知并计数，不阻塞业务线程
+
+---
 
 ## 6. 常见坑
 
-1. **`id` 匹配**：异步回复必须回显请求 `id`，否则客户端无法关联。
-2. **超大消息**：镜像校验/大内存读一次返回很大，需设消息上限（如 16MB）并提示分页。
-3. **UTF-8 严格性**：非法 UTF-8 直接 `-32700`；trace printf 可能含非 UTF-8 字节，**事件通道做容错**。
-4. **重连语义**：客户端断线重连后事件可能丢失，服务端提供 `target.status` 全量查询兜底。
-5. **消息边界**：TCP 流必须按行切分（防止半包粘包）；WebSocket 由帧保证。
-6. **时间戳格式**：统一 UTC ISO-8601（约定，见 DEVELOPMENT.md §7.5）。
+1. **`id` 必须回显**：异步回复不带请求的 `id`，客户端无法关联"这个结果对应哪个请求"。
+2. **消息边界**：TCP 流按行切分——要注意半包（一行被切成两次到达）和粘包（多行一次性到达）。
+3. **UTF-8 严格性**：非法 UTF-8 直接 `-32700`。唯一例外是 trace printf 通道——可能含非 UTF-8 字节，做容错处理。
+4. **重连语义**：断线重连后旧订阅失效，需重新订阅 + `target.status` 全量兜底。
+5. **超大消息**：内存 dump 可能几 MB。设大小上限（16MB），超了提示分页。
 
 ## 7. 权威出处
 
 - JSON-RPC 2.0 规范：https://www.jsonrpc.org/specification
-- asio（独立版）文档：TCP/WebSocket 异步模型。
-- WebSocket RFC 6455。
+- WebSocket RFC 6455

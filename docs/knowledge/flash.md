@@ -1,78 +1,122 @@
 # Flash 烧写知识（M2）
 
-## 1. NOR Flash 物理特性（决定一切约束）
+## 0. 如果你不熟悉：Flash 是什么？为什么烧写这么麻烦？
 
-- **擦除以扇区为单位**（sector/block）：擦除后全为 `0xFF`。
-- **写入只能把 1 变 0**（位翻转单向）：同一扇区要重写必须先擦除。
-- **编程粒度**：通常字/半字/字节（写 0xFF 是 no-op）。
-- **擦除/写入慢**：擦除几 ms~几十 ms，写入几十 KB/s~几百 KB/s——超时必须宽容。
-- **不可打断**：擦除中掉电/断线会留下坏扇区，所以 `cancel()` 只在扇区边界生效（DEVELOPMENT.md 红级约束）。
+Flash 是单片机里**存程序**的存储器。它和你电脑里的 SSD 底层原理类似。关键特性：
 
-## 2. 扇区布局（以 STM32F4 为例）
+- **断电不丢数据**（非易失性）——程序烧进去，拔电再上电还在
+- **读取很快**，但**写入前必须先擦除**
+- **擦除以"扇区"为单位**（一次擦一整块，至少 1KB）
+- **写入只能把 1 变成 0**，不能反过来——所以重写一个扇区必须整块擦掉重来
+- **擦写有寿命**（通常 ~10 万次）
 
-| Flash | 扇区 | 地址 |
+烧写（programming）就是把你的 `.elf`/`.hex`/`.bin` 文件写入芯片 Flash 的过程。"为什么烧写这么慢、为什么不能中途取消"——答就是 Flash 的物理特性。
+
+---
+
+## 1. NOR Flash 的物理约束
+
+| 约束 | 含义 | 对 Sixer 的影响 |
 |---|---|---|
-| 1MB 主 Flash | 4×16KB + 1×64KB + 7×128KB | `0x08000000` |
+| 擦除以扇区为单位 | 哪怕只改 1 个字节，也要擦整个扇区（擦完后全是 `0xFF`） | 扇区边界 cancel 红线 |
+| 写入单向（1→0） | 写 `0x00` 到已经是 `0x00` 的位 = no-op。但 `0xFF`→`0x00` 只有一次机会 | 重写前必须先擦除 |
+| 擦除慢（几~几十 ms/扇区） | 大扇区（128KB）可能几秒 | 超时必须给 30s+ |
+| 写入比读取慢千倍 | 几十~几百 KB/s | 大固件烧写要耐心 |
+| 擦除中途不可打断 | 掉电/中断 = 扇区损毁 | `cancel()` 只在扇区边界生效 |
 
-- 不同系列差异大：F1 是 1KB/2KB 小扇区，F4 是 16/64/128KB，H7 还有双 bank + OTP。
-- **扇区表必须从目标实际读取**（`flash info`），不能硬编码——`FlashInfo` 缓存的来源。
-- 考虑 `F0`/`L0` 等低端有 EEPROM 仿真、选项字节等特殊区，模板里声明。
+---
 
-## 3. 烧写流程（FlashController 状态机）
+## 2. 扇区布局（不同芯片差很大）
+
+以 STM32F4 为例（1MB Flash）：
 
 ```
-解析镜像（ELF/HEX → 段表）        → 校验镜像有效（-3001）
-锁定目标（独占 DAL 锁）           → 其他调试操作返回 -2003
-擦除涉及扇区（逐扇区）            → 进度 flash.progress("erase")
-写入数据段（逐扇区/逐地址）       → 进度 flash.progress("write")
-读回校验（逐扇区比对）            → 失败 -3002
-复位/运行                        → 完成 flash.done
+扇区 0-3:   4 × 16KB   (小扇区，适合放 bootloader)
+扇区 4:     1 × 64KB
+扇区 5-11:  7 × 128KB  (大扇区，放应用程序)
 ```
 
-- **P0 单命令路径**：`program <img> verify reset exit`——OpenOCD 内部完成上面全部，代价是无法逐扇区进度。
-- **P2 精细路径**：`flash info` 拿扇区表 → `flash write_image <img> <addr> erase`（内部逐扇区）→ `verify_image <img>`，由我们统计进度。
+但 STM32F1 是 1KB/2KB 小扇区，STM32H7 还有双 bank + OTP 区域。**扇区表绝不能硬编码**——必须从 `flash info` 命令实时读取并缓存到 `FlashInfo`。
 
-## 4. OpenOCD 的 Flash 算法
+---
 
-- OpenOCD 通过 `target` 的 RAM（工作区）加载**flash 算法**（一段小汇编），在目标本地执行擦/写，而不是逐字节 JTAG 写——这就是为什么 `program` 快且稳。
-- 不同厂商的 flash 控制器用不同驱动（`stm32f1x`、`stm32f4x`、`spi` 等），OpenOCD 按目标 cfg 自动选择。
-- **QSPI/外部 SPI NOR flash**（H7/L4 等）：`flash write_image` 也可烧外部器件，但需要额外配置（`qspi init`）。
+## 3. 烧写流程
+
+```
+1. 解析镜像（ELF/HEX → 哪些地址、哪些数据）
+2. 校验镜像有效 → 失败报 -3001
+3. 获取 DAL 独占锁 → 锁期间调试/trace 返回 -2003
+4. 擦除涉及的扇区（逐扇区）→ 进度 push "erase"
+5. 写入数据段（逐扇区/逐地址）→ 进度 push "write"
+6. 读回比对（逐扇区）→ 失败报 -3002（带扇区号+期望值+实际值）
+7. 释放锁 → 复位/运行 → 完成
+```
+
+### P0（简化路径）vs P2（精细路径）
+
+| 阶段 | 做法 | 优缺点 |
+|---|---|---|
+| P0 | 一条 `program <img> verify reset exit` 全交给 OpenOCD | 简单、只需解析输出；缺点：无逐扇区进度，中间无法取消 |
+| P2 | 自己拆：`flash info` → `flash write_image` → `verify_image` | 有逐扇区进度，可在扇区边界 cancel；缺点：实现量更大 |
+
+---
+
+## 4. OpenOCD 怎么烧的
+
+OpenOCD 不是逐字节 JTAG 写——它会：
+
+1. 把一小段**Flash 算法**（stm32f1x.c/stm32f4x.c 里的一段汇编）下载到目标芯片的 RAM 里
+2. 让目标芯片自己在本地执行擦/写/校验
+3. 完成后回收 RAM 工作区
+
+这就是为什么 `program` 命令比"逐条 JTAG 写"快几十倍。
+
+---
 
 ## 5. 校验（Verify）
 
-- 方式一：`verify_image`（OpenOCD 读回比对）。
-- 方式二：读回自己比对（RDP `m` 读目标内存 vs 本地段数据）。
-- 必要原因：flash 写入偶发位错、地址越界、erase 未生效。
-- 错误详情带 `{sector, expected, got}`（错误码 `-3002`）供 AI 直接诊断。
+烧完后必须读回比对。两种方式：
 
-## 6. 镜像格式与基址（FlashOptions 的知识）
+- `verify_image`：OpenOCD 内部读回比对
+- 手动 RDP `m` 读内存 vs 本地段数据
 
-| 格式 | 携带地址？ | 需要 baseAddr？ |
-|---|---|---|
-| ELF | 是（段表） | 否 |
-| Intel HEX | 是（记录内地址） | 否 |
-| BIN | 否 | **是** |
+校验非常重要——Flash 写入偶发位错很常见。校验失败时错误信息带 `{sector, expected, got}`，供 AI 直接诊断。
 
-- 烧写 ELF 时 OpenOCD 用 `e_entry`/LOAD 段地址；HEX 用记录地址。
-- BIN 必须显式 `baseAddr`，否则 OpenOCD 不知道放哪。
+---
 
-## 7. 其他烧写路径（IProgrammer 留缝的动机）
+## 6. 镜像格式
 
-- **Bootloader/DFU**：目标自己通过 UART/USB/CAN 接收固件，**完全不经过 OpenOCD**——这是 `IProgrammer` 抽象存在的意义（IMPLEMENTATION.md §5）。
-- 实现新 `IProgrammer`（如 `DfuProgrammer`）时：走串口/DFU 协议，接口与 `OpenOCDProgrammer` 完全一致（`getFlashInfo/program/verify/cancel`）。
+| 格式 | 自带地址信息？ | 需要 baseAddr？ | 说明 |
+|---|---|---|---|
+| ELF | 是（段表含地址） | 否 | 烧写首选，信息最全 |
+| Intel HEX | 是（每条记录含地址） | 否 | 通用、人类可读 |
+| BIN | 否（裸字节流） | **是** | 最小体积，必须手动指定基址 |
+
+---
+
+## 7. 为什么需要 IProgrammer 抽象
+
+不是所有烧写都经过 OpenOCD：
+
+- **DFU（Device Firmware Upgrade）**：芯片自带 USB Bootloader，通过 USB 收固件
+- **UART Bootloader**：通过串口烧写
+- **SPI Flash**：外部 Flash 芯片用 SPI 协议烧
+
+这些都是"不经过调试器"的烧写方式，但对外接口完全一样：`getFlashInfo()` → `program()` → `verify()` → `cancel()`。这就是 `IProgrammer` 接口存在的原因——换了烧写方式，上层逻辑不用改。
+
+---
 
 ## 8. 常见坑
 
-1. **erase 超时**：超大扇区（128KB+）擦除可能几秒，超时给 30s 起。
-2. **烧写中掉线 = 损坏扇区**：物理上无法恢复，只能重新烧；所以严格扇区边界 cancel。
-3. **选项字节/OTP**：部分器件选项字节区域写入有特殊约束（写保护），别把用户固件烧到那。
-4. **写保护**：调试器可能因 flash 保护（RDP 级别）无法连接/擦除——错误信息要能提示"检查读保护"。
-5. **`program` 的 `exit` 副作用**：见 openocd.md §7，P0 路径用不带 `exit` 的版本。
-6. **镜像重叠扇区**：计算涉及扇区时用段地址范围求并集，避免漏擦。
-7. **验证失败重试**：一次校验失败可自动重试一次（写不稳定偶发），仍失败才报 `-3002`。
+1. **超大扇区擦除超时**：128KB 扇区可能擦几秒，超时给 30s 起。
+2. **烧写中掉线 = 扇区损坏**：物理上不可恢复。所以 `cancel()` 限制在扇区边界。
+3. **读保护（RDP Level 1/2）**：芯片的 Flash 保护可能阻止调试器连接/擦除。错误信息要提示"检查读保护级别"。
+4. **选项字节/OTP 区域**：烧写时要排除这些特殊区域，否则可能把芯片变砖。
+5. **镜像跨扇区**：计算需要擦除的扇区集合时，用地址范围的并集，别漏掉。
+6. **校验失败先重试一次**：偶尔位错，重试一次可能就好了，两次都失败才报 `-3002`。
 
 ## 9. 权威出处
 
-- 各 MCU Reference Manual 的 Flash 章节（扇区布局、时序）。
-- OpenOCD `src/flash/nor/*.c`（各厂商驱动实现）。
-- `STM32` 应用笔记 AN2606（Bootloader/DFU 机制，若做 bootloader 烧写）。
+- 各 MCU Reference Manual 的 Flash 章节（扇区布局、时序）
+- OpenOCD `src/flash/nor/`（各厂商的 Flash 驱动实现）
+- STM32 AN2606（Bootloader/DFU 机制）
