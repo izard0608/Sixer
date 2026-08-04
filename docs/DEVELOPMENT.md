@@ -52,7 +52,7 @@
 
 | 用户 | 交互方式 |
 |---|---|
-| 嵌入式工程师 | Qt GUI（Keil 式工作台） |
+| 嵌入式工程师 | 自绘 GUI（Keil 式工作台，自行绘制，待定） |
 | AI 编程代理（Claude Code / Codex） | MCP（stdio + Streamable HTTP） |
 | 自动化 / CI | 命令行 `sixer-cli` + 服务 API |
 | 第三方集成 | JSON-RPC / HTTP REST |
@@ -65,7 +65,7 @@
 ### 1.4 非目标（YAGNI，明确不做）
 
 - 不做编译器（对接 arm-none-eabi-gcc / clang）。
-- 不做代码编辑器主体功能（GUI 集成 QScintilla/Editor 库，不自己造）。
+- 不做代码编辑器主体功能（GUI 集成编辑器库，不自己造）。
 - 不做 Linux 主机上的远程 gdb 服务器（首版直连本机 OpenOCD）。
 - 不内嵌 QEMU 模拟器（预留接口，Phase 4+ 可选）。
 
@@ -123,7 +123,7 @@
 | 日志 | spdlog | 结构化日志 | 锁定 |
 | 反汇编 | Capstone | ARM/Thumb 反汇编 | 锁定 |
 | ELF/DWARF | LLVM libDebugInfoDWARF（或自研轻量，见 M3） | 源码级映射 | 锁定 |
-| GUI（P4） | Qt 6 Widgets + QScintilla | Keil 式工作台 | 随发行版 |
+| GUI（P4） | 自行绘制（方案待定：ImGui / Skia / NanoVG 等） | Keil 式工作台 | 随发行版 |
 | MCP（P1） | 薄适配器：官方 TS/Python SDK | 桥接 JSON-RPC ↔ MCP | 跟随规范 |
 | 外部进程 | OpenOCD（随包分发并锁定版本） | 目标控制 | 版本锁定 |
 | 工具链 | arm-none-eabi-*（探测） | 编译 / objcopy | 探测 + 校验 |
@@ -144,7 +144,7 @@
 ```
 ┌──────────────────────────────────────────────────────────┐
 │  UI 客户端            CLI / CI           AI 代理          │
-│  (Qt Workbench)      (sixer-cli)   (Claude Code / Codex) │
+│  (自绘 Workbench)     (sixer-cli)   (Claude Code / Codex) │
 └─────────┬──────────────────┬───────────────┬─────────────┘
           │                  │               │  MCP(stdio/HTTP)
           │   JSON-RPC (TCP / WebSocket, localhost, token)
@@ -230,7 +230,7 @@ Sixer/
 │   │   └── util/                 # 错误码、日志、线程工具
 │   ├── rpc/                      # JSON-RPC 客户端库（core/cli/gui 共享）
 │   ├── cli/                      # sixer-cli 入口
-│   └── gui/                      # Qt 客户端（Phase 4，独立 CMake target）
+│   └── gui/                      # 自绘客户端（Phase 4，独立 CMake target）
 ├── mcp/                          # 薄 MCP 适配器（Python/TS）
 ├── targets/                      # 开发板配置模板（OpenOCD cfg 引用 + 元数据）
 ├── tests/
@@ -536,7 +536,9 @@ class JsonRpcServer {
 
 ### 6.6 M6 GUI（Phase 4，独立 target）
 
-- 技术：Qt 6 Widgets + QScintilla（编辑器）。
+- 技术：**自行绘制**（方案待定，候选：Dear ImGui / Skia + NanoVG / 自研 OpenGL 渲染）。
+  选型考量：跨平台一致性、HiDPI、安装包体积（不用 Qt ≈ 免去 ~30MB DLL 依赖）、
+  与 IDE 风格匹配（Keil 式深色面板布局）。最终方案在 P4 启动前确定。
 - 布局（Keil 式）：工程树 | 编辑区 | 反汇编 · 寄存器 · 内存 · Watch · Trace · Profiler 停靠窗。
 - **纪律**：GUI 只连 JSON-RPC，零核心耦合。
 - 首个 GUI 里程碑：连接服务 → 加载工程 → 烧写 → halt/run/step → 寄存器/内存窗口。
@@ -742,7 +744,7 @@ class JsonRpcServer {
 
 ```
 目标：sixer_core（共享库）· sixer-core（可执行）· sixer-cli · sixer-rpc（静态库）
-可选：sixer-gui（仅 Qt 存在时）
+可选：sixer-gui（独立 target，自绘方案）
 ```
 
 - C++ 标准：`CXX_STANDARD 20`（项目基线，全 target 一致）。
@@ -833,7 +835,7 @@ cmake --build build
 - ✅ **验收**：目标跑负载时抓取"printf + 事件 + 火焰图"三合一演示。
 
 ### P4 — GUI 与增强（弹性）
-- [ ] Qt 工作台（连接 → 烧写 → 调试 → Trace/Profiler 面板）
+- [ ] 自绘工作台（连接 → 烧写 → 调试 → Trace/Profiler 面板）
 - [ ] 工程文件 schema 完整化 + 校验器
 - [ ] 多核/多实例 DAL；JLink 原生后端（可选）；ETM（可选）
 
@@ -890,7 +892,7 @@ dist/Sixer-<ver>-<os>/           # 或 .msi / .dmg / .AppImage
 
 ### 15.3 安装器
 
-- Windows：MSIX / Qt Installer Framework。
+- Windows：MSIX / NSIS / WiX（无 Qt 依赖，选型更自由）。
 - macOS：`.dmg` + 签名（开发者要求时）。
 - Linux：AppImage / 系统包（后续）。
 

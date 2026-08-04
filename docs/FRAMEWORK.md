@@ -247,7 +247,7 @@ EventBus 派发 → 各消费者
 | M3 Debug | 门面 + 状态 + 值对象 | `optional`、`chrono`、`string_view` | knowledge/cortex-m.md、gdb-remote-protocol.md、elf-dwarf.md |
 | M4 Trace/Profiler | 策略 + 观察者 | 线程、`function` | knowledge/perf-analysis.md |
 | M5 服务层 | 命令路由 + 适配器 + 组合根 | `function`、`nlohmann::json` | knowledge/json-rpc.md、mcp.md |
-| M6 GUI | 观察者（消费端） | Qt 信号/槽 | knowledge/qt-workbench.md |
+| M6 GUI | 观察者（消费端） | 自绘渲染 / 事件回调 | knowledge/gui-workbench.md |
 | M7 工程/工具链 | 注册表 + 值对象 | `json`、`string_view` | knowledge/elf-dwarf.md |
 
 ---

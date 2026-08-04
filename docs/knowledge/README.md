@@ -15,7 +15,7 @@
 | [flash.md](flash.md) | M2 | NOR Flash 物理特性、擦/写/校验、扇区映射、烧写算法 |
 | [json-rpc.md](json-rpc.md) | M5 | JSON-RPC 2.0、TCP/WebSocket 传输、鉴权、事件订阅 |
 | [mcp.md](mcp.md) | M5 | MCP 协议、Claude Code / Codex 接入方式、2026 规范变更 |
-| [qt-workbench.md](qt-workbench.md) | M6 | Qt Widgets 工作台、Dock、Model/View、QScintilla、部署 |
+| [gui-workbench.md](gui-workbench.md) | M6 | 自绘工作台、面板布局、数据刷新、编辑器集成、选型参考 |
 
 ## 阅读建议
 

@@ -708,7 +708,7 @@ public:
 |---|---|---|
 | 工程树 | `project.load` / `save` | 加载 `.sixer.json`，显示源文件/镜像 |
 | 连接/烧写栏 | `target.connect`、`flash.program` | 进度条订阅 `flash.progress` |
-| 编辑/反汇编区 | QScintilla + `disasm.range` | 源码/反汇编双栏，同步高亮 |
+| 编辑/反汇编区 | 编辑器组件 + `disasm.range` | 源码/反汇编双栏，同步高亮 |
 | 寄存器窗口 | `reg.read`（周期刷新 on halt） | `RegBank` 表格，双击可写 |
 | 内存窗口 | `mem.read` | 地址导航 + 十六进制/ASCII |
 | Watch | `mem.read`（表达式→地址） | 简单表达式监视 |
@@ -718,7 +718,7 @@ public:
 
 ### 10.2 实现子步骤
 
-1. Qt 工程壳 + 服务连接管理（token/端口）。
+1. 自绘 GUI 壳 + 服务连接管理（token/端口）。
 2. 连接 + 烧写栏（第一个可演示 GUI 里程碑）。
 3. 调试三窗（寄存器/内存/断点）+ 反汇编。
 4. Trace/Profile 面板。
@@ -773,7 +773,7 @@ public:
 - [ ] **S5** MCP：`McpAdapter` 薄桥 · Claude/Codex 配置示例
 - [ ] **S6** 调试：RDP 客户端 · `DebugSession` 全量 · 断点 · disasm(Capstone) · `SamplerProfiler`
 - [ ] **S7** trace+源码级：SWO/ITM `TraceController` · `dwarf` 轻量解析
-- [ ] **S8** 工程完整 + GUI：`ProjectManager` 校验 · `ToolchainDetector` · Qt 工作台
+- [ ] **S8** 工程完整 + GUI：`ProjectManager` 校验 · `ToolchainDetector` · 自绘工作台
 
 ---
 

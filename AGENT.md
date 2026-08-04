@@ -41,7 +41,7 @@ Claude Code / Codex 通过 MCP 消费同样的能力。硬件能力全部收敛�
 | M3 Debug | 执行控制/断点/反汇编/源码级 | 门面 + 状态 + 值对象 | §7 |
 | M4 Trace/Profiler | SWO/ITM + 采样 | 策略（ITraceSource）+ 观察者 | §8 |
 | M5 服务层 | JSON-RPC 路由 + MCP 桥 | 命令路由 + 适配器 + 组合根 | §6 |
-| M6 GUI（P4） | Qt 工作台（只连 JSON-RPC） | 观察者消费端 | §10 |
+| M6 GUI（P4） | 自绘工作台（只连 JSON-RPC） | 观察者消费端 | §10 |
 | M7 工程/工具链 | 工程模型 + toolchain 探测 | 注册表 + 值对象 | §9 |
 | M8 基础设施 | 错误/日志/EventBus/线程 | RAII | §3 |
 
