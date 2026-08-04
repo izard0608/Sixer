@@ -1,9 +1,20 @@
 #pragma once
 /// @file ThreadPool.h
-/// @brief 固定工作线程池 — 简单互斥队列 + 条件变量唤醒。
+/// @brief 固定工作线程池。
 ///
-/// ponytail: 单一全局队列 + 单一互斥体。若吞吐量实测不足，升级为无锁 work-stealing
-/// 池（如 asio 的 io_context 多线程模式）。
+/// 构造时按指定数量创建工作线程，通过 Submit 提交任务到共享 FIFO 队列，工作线程
+/// 竞争取出并执行。析构时等待所有已提交任务完成后退出。
+///
+/// 使用示例：
+/// @code
+///   ThreadPool pool(4);
+///   pool.Submit([] { doWork(); });
+/// @endcode
+///
+/// @note 提交的任务不得抛出异常（-fno-exceptions 下抛即 std::terminate）。
+
+// ponytail: 单一全局队列 + 单一互斥体。若吞吐量实测不足，升级为无锁 work-stealing
+// 池（如 asio 的 io_context 多线程模式）。
 
 #include <condition_variable>
 #include <deque>

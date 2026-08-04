@@ -20,13 +20,6 @@ namespace sixer::util {
 
     /// @brief 串行化执行器：绑定一个 ThreadPool，所有任务在该池上按序执行。
     ///
-    /// 工作原理：
-    /// - Post 将任务追加到内部队列（持锁），若此前队列为空（无正在 Drain 的任务），
-    ///   则向绑定的 ThreadPool 提交一个 Drain 任务。
-    /// - Drain 循环从队列中逐一取出任务并执行，直到队列为空。
-    /// - 在 Drain 执行期间，新 Post 的任务被追加到队列尾部，当前 Drain 会继续消费，
-    ///   无需重新提交。
-    ///
     /// 使用示例：
     /// @code
     ///   ThreadPool pool(4);
@@ -38,6 +31,11 @@ namespace sixer::util {
     /// @endcode
     class Strand {
     public:
+        // 工作原理：
+        // - Post 将任务追加到内部队列，若此前队列为空则向 ThreadPool 提交一个 Drain。
+        // - Drain 循环持锁取任务、解锁执行，新 Post 在 Drain 期间直接追加到队尾，无需重新提交。
+        // - 任务执行期间不持锁，因此新 Post 可无阻塞入队。
+
         /// @brief 创建 Strand，绑定指定线程池。
         /// @param pool 任务实际执行所在的线程池引用，生命周期必须长于本 Strand。
         explicit Strand(ThreadPool& pool) :

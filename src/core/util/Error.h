@@ -49,8 +49,8 @@ namespace sixer {
 
         /// @brief 序列化为 JSON-RPC 错误对象形态。
         /// @return {"code":..., "message":..., "data":...}，data 为 null 时省略。
-        /// @note JSON 序列化只在 RPC 与日志边界发生，热路径禁止调用。
         [[nodiscard]] Json ToJson() const {
+            // JSON 序列化只在 RPC 与日志边界发生，热路径禁止调用。
             Json j;
             j["code"] = code;
             j["message"] = message;

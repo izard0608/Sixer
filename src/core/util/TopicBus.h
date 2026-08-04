@@ -1,24 +1,29 @@
 #pragma once
 /// @file TopicBus.h
-/// @brief 无锁类型化发布-订阅事件总线 — trace 数据路径唯一 CPU 热点。
+/// @brief 类型化发布-订阅事件总线。
 ///
-/// @par 架构定位
-/// TopicBus 是本项目的高性能事件分发骨架（IMPLEMENTATION.md §3.1 / PERFORMANCE.md §2.1）。
-/// 每个事件主题实例化为一个 TopicBus\<Payload\>，载荷为类型化 C++ 值，
-/// JSON 序列化仅在 RPC 边界发生（JsonRpcServer::notify）。
+/// 每个事件主题实例化为一个 TopicBus\<Payload\>，载荷为类型化 C++ 值（非 JSON），
+/// JSON 序列化仅在 RPC 边界发生。
 ///
-/// @par 并发协议
-/// - <b>入队（Publish）</b>：CAS 认领槽位，认领后 placement-new 写入，<b>无锁且零逐包分配</b>。
-/// - <b>满判定</b>：生产者用消费者已释放游标 read_done_ 判满（pos - read_done_ >= cap），
-///   丢弃时不认领 → 无空洞。
-/// - <b>唤醒</b>：生产者持 cv_mutex_ 设 has_data_ 后 notify_one；消费者在 cv_.wait 的谓词中
-///   持同一锁复核 has_data_ → 标准 condition_variable 模式，无丢失唤醒。
-/// - <b>退订</b>：Unsubscribe 返回后 wait in_flight_==0，确保在途派发结束。
+/// 使用示例：
+/// @code
+///   TopicBus<Packet> traceBus(4096);
 ///
-/// @par 热路径纪律（严格落地）
-/// - Publish 满则丢弃并计数（对应 trace 溢出错误码 kErrBufferOverflow），绝不在热路径阻塞。
-/// - SubscribeBatched 攒批次（默认 64 包）一次回调，避免逐包 std::function 分发开销。
-/// - 有界环容量默认为 4096，满足 SWO@2MHz≈200KB/s 的 200× 吞吐需求。
+///   // 批量订阅（高频路径推荐）
+///   auto sid = traceBus.SubscribeBatched([](const Packet* ps, size_t n) {
+///       for (size_t i = 0; i < n; ++i) handle(ps[i]);
+///   });
+///
+///   traceBus.Publish(Packet{...});          // 拷贝发布
+///   traceBus.Publish(std::move(packet));    // 移动发布，避免拷贝
+///   traceBus.Unsubscribe(sid);              // 返回后回调不再被调用
+/// @endcode
+///
+/// 行为约定：
+/// - Publish 在环满时丢弃事件并递增 Dropped() 计数器，绝不阻塞调用线程。
+/// - SubscribeBatched 将事件攒批后一次回调（默认 64 个/批），远优于逐包订阅。
+/// - Unsubscribe 返回后保证该订阅者的回调不再被调用。
+/// - 环容量默认 4096，构造时可自定义。
 ///
 /// @tparam Payload 事件载荷类型，须可移动构造且可析构。
 
@@ -46,8 +51,7 @@ namespace sixer::util {
         // ====================================================================
 
         /// @brief 构造有界环形事件总线。
-        /// @param capacity 环容量（槽位数），默认 4096。须 ≥ 生产者并发数 × 突发深度。
-        /// @note 容量非 2 的幂时 % 运算稍慢，但在非极端吞吐下可忽略。
+        /// @param capacity 环容量（槽位数），默认 4096。
         explicit TopicBus(size_t capacity = 4096) :
             cap_(capacity) {
             slots_ = std::make_unique<Slot[]>(capacity);
@@ -56,11 +60,10 @@ namespace sixer::util {
             batch_slots_.resize(256);
         }
 
-        /// @brief 停止派发线程，回收未消费的槽位载荷。
-        ///
-        /// 设置 stop_ 标志 → notify_all 唤醒派发线程 → join 等待退出 → 遍历清理所有
-        /// 仍持有载荷的槽位（seq 轮次判定）。派发线程退出后槽位独占访问，无需锁。
+        /// @brief 停止派发线程并回收未消费的事件。
         ~TopicBus() {
+            // 设置 stop_ 标志 → notify_all 唤醒派发线程 → join 等待退出。
+            // 派发线程退出后槽位独占访问，无需锁：遍历 seq 轮次判定，回收仍持有载荷的槽位。
             stop_.store(true, std::memory_order_release);
             if (dispatcher_.joinable()) {
                 cv_.notify_all();
@@ -97,11 +100,9 @@ namespace sixer::util {
         }
 
         /// @brief 取消订阅。返回后保证该订阅者的回调不再被调用。
-        ///
-        /// 实现：标记 inactive → 递减 sub_count_ → 自旋等待 in_flight_==0
-        /// （确保当前正在执行的 Dispatch 中的回调已返回）。
         /// @param id Subscribe/SubscribeBatched 返回的句柄。
         void Unsubscribe(SubscriptionId id) {
+            // 标记 inactive → 递减 sub_count_ → 自旋等待 in_flight_==0，确保在途派发结束。
             bool found = false;
             {
                 std::lock_guard<std::mutex> lk(sub_mutex_);
@@ -119,8 +120,7 @@ namespace sixer::util {
                     std::this_thread::yield();
         }
 
-        /// @brief 发布事件（拷贝版）。载荷被拷贝后移动入队。
-        /// @note 热路径：无锁 CAS 认领 → placement-new → 通知派发线程。满则丢弃并递增计数器。
+        /// @brief 发布事件（拷贝版）。
         void Publish(const Payload& evt) {
             Enqueue(Payload(evt));
         }

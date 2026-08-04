@@ -90,7 +90,7 @@ namespace sixer::log {
         /// @param scope 来源模块标识。
         /// @param msg  日志正文。
         /// @param data 可选的结构化附加数据。
-        void Log(Level lv, std::string scope, std::string msg, nlohmann::json data = {});
+        void Log(Level lv, std::string scope, std::string msg, nlohmann::json data = {}) const;
 
         /// @brief 记录一条格式化日志（fmt 风格占位符）。
         ///
