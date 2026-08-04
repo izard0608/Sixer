@@ -156,7 +156,7 @@
 │   └─────────────┴───────────┴─────────────┴────────────┘ │
 │   ┌───────────────────────────────────────────────────┐  │
 │   │          设备抽象层 DAL (DeviceController)        │  │
-│   │   OpenOCDAdapter: telnet(4444) + RDP(3333)        │  │
+│   │   OpenOcdAdapter: telnet(4444) + RDP(3333)        │  │
 │   └───────────────────────────────────────────────────┘  │
 │   ┌──────────────┐  ┌───────────────┐  ┌──────────────┐  │
 │   │ JsonRpcServer│  │ McpAdapter    │  │ EventBus     │  │
@@ -221,7 +221,7 @@ Sixer/
 │   ├── core/                     # 核心服务（headless）
 │   │   ├── main.cpp
 │   │   ├── server/               # JSON-RPC、MCP、鉴权
-│   │   ├── dal/                  # DeviceController + OpenOCDAdapter
+│   │   ├── dal/                  # DeviceController + OpenOcdAdapter
 │   │   ├── flash/
 │   │   ├── debug/                # DebugSession、RDP 客户端、DWARF、反汇编封装
 │   │   ├── trace/                # SWO/ITM 解析
@@ -276,7 +276,7 @@ public:
     virtual void reset(ResetType t) = 0;             // 软件复位 / 硬件复位
     virtual std::vector<uint8_t> readMemory(addr_t addr, size_t len) = 0;
     virtual void writeMemory(addr_t addr, const uint8_t* d, size_t len) = 0;
-    virtual RegBank readRegisters() = 0;
+    virtual RegisterBank readRegisters() = 0;
     virtual void writeRegister(std::string_view name, uint64_t v) = 0;
     virtual void setBreakpoint(const Breakpoint&) = 0;
     virtual void clearBreakpoint(const Breakpoint&) = 0;
@@ -285,20 +285,20 @@ public:
 };
 
 // OpenOCD 后端：telnet(4444) 做命令，RDP(3333) 做调试
-class OpenOCDAdapter final : public IDebuggerBackend {
+class OpenOcdAdapter final : public IDebuggerBackend {
 public:
-    OpenOCDAdapter(const TargetConfig& cfg, IProcessManager& pm);
+    OpenOcdAdapter(const TargetConfig& cfg, IProcessManager& pm);
     // telnet: executeCommand / 解析结果
     // RDP:    readMemory / halt / 断点 / 事件轮询
 };
 
 // 进程看门狗：崩溃/超时/拔线检测 → TargetEvent::ProbeLost
-class OpenOCDProcessGuard { /* ... */ };
+class OpenOcdProcess { /* ... */ };
 
 } // namespace sixer::dal
 ```
 
-> **寄存器模型（架构无关）**：`RegBank` 为命名寄存器列表（`Reg{name,width,value}` + `ArchInfo`），
+> **寄存器模型（架构无关）**：`RegisterBank` 为命名寄存器列表（`Register{name,width,value}` + `ArchInfo`），
 > 一律按名称访问；新增架构（RISC-V 等）只改后端与 ArchInfo。完整定义见 IMPLEMENTATION.md §4.1。
 > **上帝门面提示**：`DeviceController` 新能力需改 门面+后端+Mock 三处，后端 #2 时切成能力切片。
 ```
@@ -322,7 +322,7 @@ STOPPED ──start()──► STARTING ──握手成功──► READY
 
 #### 文本解析策略（红级约束的落地）
 
-- 所有 `executeCommand` 结果经 `CmdResultParser` 统一解析为结构体（`{ok, stdout, stderr, code}`）。
+- 所有 `executeCommand` 结果经 `TelnetOutputParser` 统一解析为结构体（`{ok, stdout, stderr, code}`）。
 - 解析失败 → 结构化错误码 `ERR_OPENOCD_PARSE`，禁止把原始文本直出 API。
 - **锁定 OpenOCD 版本**（见 [15 打包](#15-打包与部署)）并把关键输出的 golden 样本进测试。
 
@@ -354,8 +354,8 @@ struct FlashOptions {
 
 struct FlashProgress { size_t sector, totalSectors; size_t bytes, totalBytes; };
 
-// 烧写后端留缝：依赖 IProgrammer 抽象（首实现 OpenOCDProgrammer），
-// bootloader/DFU/UART-IAP 烧写只实现 IProgrammer。完整契约见 IMPLEMENTATION.md §5。
+// 烧写后端留缝：依赖 IFlashDriver 抽象（首实现 OpenOcdFlashDriver），
+// bootloader/DFU/UART-IAP 烧写只实现 IFlashDriver。完整契约见 IMPLEMENTATION.md §5。
 class FlashController {
 public:
     // 异步：完成经 EventBus 广播 flash.done / flash.failed
@@ -416,12 +416,12 @@ public:
     void writeMem(addr_t, const std::vector<uint8_t>&);
 
     // 断点
-    BpId addBreakpoint(addr_t, BpKind kind = Software);  // Z0/Z1/Z2
-    void removeBreakpoint(BpId);
-    void setEnabled(BpId, bool);
+    BreakpointId addBreakpoint(addr_t, BreakpointKind kind = Software);  // Z0/Z1/Z2
+    void removeBreakpoint(BreakpointId);
+    void setEnabled(BreakpointId, bool);
 
     // 视图
-    std::vector<Insn> disassemble(addr_t, size_t count); // Capstone
+    std::vector<Instr> disassemble(addr_t, size_t count); // Capstone
     SourceLocation resolve(addr_t);                       // DWARF 行表
     std::vector<Symbol> functionAt(addr_t);
     WatchId addWatch(const std::string& expr);            // 简单内存监视
@@ -432,7 +432,7 @@ public:
 
 #### 反汇编（Capstone 封装）
 
-- `Insn{addr, mnemonic, opStr, size, isBranch, thumb}`；Thumb-2 自动切换（依据 T 位 / 符号表 / 上次指令）。
+- `Instr{addr, mnemonic, opStr, size, isBranch, thumb}`；Thumb-2 自动切换（依据 T 位 / 符号表 / 上次指令）。
 - Cortex-M 专用：硬错误 vector 表识别、`BX/IT` 上下文修正。
 
 #### DWARF / ELF 解析（两案并存）
@@ -444,13 +444,13 @@ public:
 
 #### 断点语义
 
-| BpKind | RDP packet | 用途 |
+| BreakpointKind | RDP packet | 用途 |
 |---|---|---|
 | Software | `Z0`（BKPT 注入） | 默认，不受数量限制，破坏代码窗口注意缓存行 |
 | Hardware | `Z1` | flash 内代码断点、关键时序 |
 | Read/Write | `Z2` | 数据监视 |
 
-### 6.4 M4 性能分析 TraceController + SamplerProfiler
+### 6.4 M4 性能分析 TraceController + Sampler
 
 **差异化核心**：免费工具里通常是付费功能。
 
@@ -479,7 +479,7 @@ class TraceController {
 } // namespace sixer::trace
 ```
 
-#### B. SamplerProfiler（采样）
+#### B. Sampler（采样）
 
 - 原理：周期 halt → 读 PC → resume；直方图累积 → 函数级占比 → 火焰图数据。
 - 校准：用 DWT 周期计数修正采样窗口抖动（Heisenberg 扰动抑制）。
@@ -489,7 +489,7 @@ class TraceController {
 namespace sixer::profiler {
 struct ProfileConfig { Duration period = 1ms; bool keepWhileIdle = true; };
 struct ProfileData { /* samples: addr → count; frames: 符号化调用链 */ };
-class SamplerProfiler {
+class Sampler {
     void start(const ProfileConfig&);
     void stop();
     ProfileData takeSnapshot();   // 清零或保留
@@ -805,10 +805,12 @@ cmake --build build
 > 每个阶段交付可运行、可验收的东西。**阶段边界即合并门禁。**
 
 ### P0 — 骨架 + 烧写（~2 周）
-- [ ] CMake 单入口、CI 骨架、错误码/日志基础设施
-- [ ] `OpenOCDAdapter`：子进程 + telnet(4444)，`executeCommand` 解析
-- [ ] `FlashController`：`program`（单命令路径）+ `cancel`
+- [ ] CMake 单入口、CI 骨架、`Error/Result/Status`、`SIXER_LOG`、`EventBus`、`ThreadPool/Strand`
+- [ ] `OpenOcdAdapter`：子进程（`OpenOcdProcess`）+ telnet(4444) + `TelnetOutputParser`
+- [ ] `DeviceController` 门面（调试通道 stub -6002）
+- [ ] M7 最小子集：`ProjectFile` + `ToTargetConfig()`
 - [ ] MockOpenOCD（telnet 侧）可用
+- [ ] `FlashController`：`program`（单命令路径）+ `cancel`
 - [ ] `sixer-cli flash <img>` 打通
 - ✅ **验收**：CLI 经 Mock 与真实 ST-Link 各完成一次"擦除→写入→校验"。
 
@@ -823,7 +825,7 @@ cmake --build build
 - [ ] RDP 客户端（`g/G/m/M/Z0-Z2/s/c/?` 等最小子集）
 - [ ] `DebugSession` 状态机 + 断点管理 + 寄存器/内存视图
 - [ ] Capstone 反汇编封装（Thumb-2）
-- [ ] SamplerProfiler 采样 → 火焰图 JSON
+- [ ] Sampler 采样 → 火焰图 JSON
 - ✅ **验收**：CLI 完成 `attach → 运行 → halt → 反汇编窗口 → 采样` 演示。
 
 ### P3 — trace + 源码级（~4 周）

@@ -91,7 +91,7 @@
 | 项 | 原因 |
 |---|---|
 | Flash 烧写 | 硬件擦写几十 ms，C++ 优化收益为 0 |
-| SamplerProfiler | 瓶颈是 RDP 往返，唯一可做的是 `QStartNoAckMode` + 批量，不做 CPU 微优化 |
+| Sampler | 瓶颈是 RDP 往返，唯一可做的是 `QStartNoAckMode` + 批量，不做 CPU 微优化 |
 | RPC 低频路径 | 一次操作才调几次 |
 | GUI 刷新 | 已节流（50ms 合并），无需再动 |
 

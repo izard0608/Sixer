@@ -43,9 +43,9 @@ $<data>#<checksum>
 | 特性 | `qXfer:...` | 传输 XML（target description 等） |
 | 断开 | `D` | 分离 |
 
-## 4. 断点语义（对应 BpKind）
+## 4. 断点语义（对应 BreakpointKind）
 
-| Z 类型 | BpKind | 原理 | 注意 |
+| Z 类型 | BreakpointKind | 原理 | 注意 |
 |---|---|---|---|
 | `Z0` | Software | 覆盖为 BKPT 指令，命中后需自动恢复原指令 | 会破坏代码窗口：缓存被覆盖的原始字节，单步过时恢复 |
 | `Z1` | Hardware | 用 FPB 比较器（Cortex-M 硬件） | 数量有限（FPB 通常 6 个） |
@@ -60,7 +60,7 @@ $<data>#<checksum>
 - `qXfer:features:read:target.xml:<offset>,<length>` 返回 XML，定义寄存器顺序与名称。
 - 例如 ARM v7-M 的 XML 里寄存器顺序：
   `r0..r12, sp(r13), lr(r14), pc(r15), xpsr, msp, psp, primask, basepri, faultmask, control`。
-- 我们的架构无关 `RegBank`（IMPLEMENTATION.md §4.1）就从这里取 `ArchInfo.coreRegs`。
+- 我们的架构无关 `RegisterBank`（IMPLEMENTATION.md §4.1）就从这里取 `ArchInfo.coreRegs`。
 - OpenOCD 对 Cortex-M 发送固定 XML；其他架构可用该机制动态获取。
 
 ## 6. 帧处理状态机（实现要点）

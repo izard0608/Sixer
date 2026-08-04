@@ -75,7 +75,7 @@ openocd -f interface/jlink.cfg -f target/stm32f4x.cfg -c "adapter speed 2000"
 
 trace 数据经 telnet 通道以二进制流送出，格式见 [perf-analysis.md](perf-analysis.md)。
 
-## 5. 进程生命周期管理（OpenOCDProcessGuard 的知识）
+## 5. 进程生命周期管理（OpenOcdProcess 的知识）
 
 - **启动就绪探测**：启动后轮询 TCP 端口（telnet/gdb）能否连接，超时则判定失败。
 - **优雅退出**：发 `shutdown`，等待进程退出；超时则强杀。

@@ -39,9 +39,9 @@
 
 | 特性 | 标准 | 用在哪 | 为什么 |
 |---|---|---|---|
-| RAII + `std::unique_ptr` | C++11 | 全部资源 | `OpenOCDProcessGuard` 管进程、`FlashController` 持 `IProgrammer`、锁、socket、trace 缓冲；**资源都有拥有者** |
+| RAII + `std::unique_ptr` | C++11 | 全部资源 | `OpenOcdProcess` 管进程、`FlashController` 持 `IFlashDriver`、锁、socket、trace 缓冲；**资源都有拥有者** |
 | `std::string_view` | C++17 | 寄存器名、命令参数、RPC 方法名 | 零拷贝传字符串，避免裸指针 |
-| `std::optional` | C++17 | `RegBank::get(name)` | 表达"寄存器不存在"而非抛异常 |
+| `std::optional` | C++17 | `RegisterBank::get(name)` | 表达"寄存器不存在"而非抛异常 |
 | `std::function` / lambda | C++11 | EventBus 回调、`EventSink`、进度回调、RPC handler、鉴权钩子 | 观察者与策略的载体 |
 | `std::vector<uint8_t>` | C++11 | 内存/镜像/trace payload | 统一二进制数据载体 |
 | `std::chrono` | C++11 | 超时、采样周期、trace 时标 | 强类型时间，杜绝单位混乱 |
@@ -81,15 +81,15 @@
 │  服务层   JsonRpcServer · ApiRouter（组合根）· McpAdapter    │
 ├─────────────────────────────────────────────────────────────┤
 │  核心模块  FlashController · DebugSession · TraceController  │
-│           · SamplerProfiler        （"领域"，不感知 OpenOCD）│
+│           · Sampler        （"领域"，不感知 OpenOCD）│
 ├─────────────────────────────────────────────────────────────┤
 │  DAL      DeviceController（门面）                          │
 │           端口：IDebuggerBackend · IProcessManager          │
 └──────────────────────┬─────────────────────────────────────┘
                  （端口，被适配器实现）
 ┌──────────────────────┴─────────────────────────────────────┐
-│  适配器  OpenOCDAdapter · OpenOCDProcessGuard · MockBackend │
-│          OpenOCDProgrammer · SwoItmSource                   │
+│  适配器  OpenOcdAdapter · OpenOcdProcess · MockBackend │
+│          OpenOcdFlashDriver · SwoItmSource                   │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -97,10 +97,10 @@
 
 | 端口（抽象） | 适配器（实现） | 未来的适配器 |
 |---|---|---|
-| `IDebuggerBackend` | `OpenOCDAdapter` | `JLinkBackend` |
-| `IProgrammer` | `OpenOCDProgrammer` | `DfuProgrammer`（bootloader） |
+| `IDebuggerBackend` | `OpenOcdAdapter` | `JLinkBackend` |
+| `IFlashDriver` | `OpenOcdFlashDriver` | `DfuProgrammer`（bootloader） |
 | `ITraceSource` | `SwoItmSource` | `EtmSource` / RISC-V trace |
-| `IProcessManager` | `OpenOCDProcessGuard` | WSL / 远程 |
+| `IProcessManager` | `OpenOcdProcess` | WSL / 远程 |
 | — | `MockOpenOCD` / `MockBackend` | **测试适配器**：证明模式价值——同一套用例跑真适配器与 Mock 两遍 |
 
 ### 3.3 数据流示例：一次 `flash.program` 的完整路径
@@ -110,17 +110,17 @@
 JsonRpcServer(TCP/WS)
   → ApiRouter 路由 "flash.program"
   → FlashController::program
-  → IProgrammer::program          （策略端口）
-  → OpenOCDProgrammer
+  → IFlashDriver::program          （策略端口）
+  → OpenOcdFlashDriver
   → DeviceController::executeCommand   （门面）
   → IDebuggerBackend::executeCommand   （端口）
-  → OpenOCDAdapter（telnet 通道）
+  → OpenOcdAdapter（telnet 通道）
   → OpenOCD
 ```
 
 **事件回程**（上行）：
 ```
-OpenOCD 输出 → OpenOCDAdapter → DeviceController（解析为结构化 CmdResult）
+OpenOCD 输出 → OpenOcdAdapter → DeviceController（解析为结构化 TelnetResponse）
   → FlashController → EventBus.publish("flash.progress")
   → JsonRpcServer::notify → 客户端
 ```
@@ -147,21 +147,21 @@ OpenOCD 输出 → OpenOCDAdapter → DeviceController（解析为结构化 CmdR
 - **要点**：异步投递（不阻塞 publish），主题白名单订阅。
 
 ### 4.4 状态（State）
-- **位置**：`DebugSession`、`FlashController`、`OpenOCDProcessGuard` 三套状态机。
+- **位置**：`DebugSession`、`FlashController`、`OpenOcdProcess` 三套状态机。
 - **意图**：把"当前能做什么、什么操作合法"显式编码。
 - **实现形态**：**枚举 + 转移守卫函数**，不用状态类对象化。理由：状态少（≤6）、转移明确，用类会过度设计（`ponytail:` 纪律）。
 
 ### 4.5 策略（Strategy）
-- **位置**：`IProgrammer`（OpenOCDProgrammer / 未来 DfuProgrammer）、`ITraceSource`（SwoItmSource / 未来 EtmSource）。
+- **位置**：`IFlashDriver`（OpenOcdFlashDriver / 未来 DfuProgrammer）、`ITraceSource`（SwoItmSource / 未来 EtmSource）。
 - **意图**：同类操作的不同实现，通过**构造注入**在运行时选择。
-- **要点**：注入点 = `FlashController(std::unique_ptr<IProgrammer>)`、`TraceController(std::unique_ptr<ITraceSource>)`——这是"留缝"的落地。
+- **要点**：注入点 = `FlashController(std::unique_ptr<IFlashDriver>)`、`TraceController(std::unique_ptr<ITraceSource>)`——这是"留缝"的落地。
 
 ### 4.6 工厂 + 注册表（Factory + Registry）
 - **位置**：`backendFactory(TargetConfig)` 按 `config.backend` 返回具体后端；`targets/*.json` 是目标模板**注册表**，`ProjectManager` 负责解析成 `TargetConfig`。
 - **意图**：把"创建哪个实现"从使用方抽离；目标/调试器新增只加配置与工厂分支。
 
 ### 4.7 适配器（Adapter，协议桥）
-- **位置**：`OpenOCDAdapter`（端口实现）与 **`McpAdapter`**（外部进程，MCP ↔ JSON-RPC 桥）。
+- **位置**：`OpenOcdAdapter`（端口实现）与 **`McpAdapter`**（外部进程，MCP ↔ JSON-RPC 桥）。
 - **意图**：把两个不匹配的协议接口转译对接。
 - **要点**：McpAdapter 是"薄协议桥"，因 MCP 规范动荡而独立成进程，随官方 SDK 走（DEVELOPMENT.md 第一性原理第 4 条）。
 
@@ -175,7 +175,7 @@ OpenOCD 输出 → OpenOCDAdapter → DeviceController（解析为结构化 CmdR
 - **意图**：把"方法名"解耦成可查表的路由，新增能力 = 加一行注册（配合 stub 返回 `-6002` 支撑增量交付）。
 
 ### 4.10 值对象（Value Object）
-- **位置**：`RegBank`、`Breakpoint`、`FlashProgress`、`TraceConfig`、`CmdResult`。
+- **位置**：`RegisterBank`、`Breakpoint`、`FlashProgress`、`TraceConfig`、`TelnetResponse`。
 - **意图**：把协议/命令的结构化为不可变值，不携带状态与身份；跨层传递不担心别名。
 
 ### 4.11 接口隔离（Interface Segregation，标注触发）
@@ -220,7 +220,7 @@ EventBus 派发 → 各消费者
 
 ### 5.5 RAII 与资源生命周期
 
-- 每个资源有一个**拥有者对象**：进程→`ProcessGuard`、后端→`unique_ptr`、锁→`unique_lock`、socket→连接对象。
+- 每个资源有一个**拥有者对象**：进程→`OpenOcdProcess`、后端→`unique_ptr`、锁→`unique_lock`、socket→连接对象。
 - 销毁顺序由**组合与作用域**决定，不靠手动清理；杜绝裸 `new/delete`。
 
 ---
@@ -257,7 +257,7 @@ EventBus 派发 → 各消费者
 | 新增能力 | 改哪里 | 走的模式 |
 |---|---|---|
 | 新调试器（JLink） | 实现 `IDebuggerBackend` + 工厂分支 | 端口/适配器 |
-| Bootloader 烧写（DFU） | 实现 `IProgrammer` | 策略 |
+| Bootloader 烧写（DFU） | 实现 `IFlashDriver` | 策略 |
 | 新 trace 源（ETM/RISC-V） | 实现 `ITraceSource` | 策略 |
 | 新 RPC 方法 | `registerMethod` + 模块 handler + 测试 | 命令路由 |
 | 新 MCP 工具 | `mcp/tools.yaml` 加一行 | 适配器 |

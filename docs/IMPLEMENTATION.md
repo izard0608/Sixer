@@ -47,11 +47,11 @@ M5 服务层（依赖 M2/M3/M4/M7 的模块 API）
 | 步 | 阶段 | 内容 | 前置 | 产出 |
 |---|---|---|---|---|
 | **S1** | P0 | M8 基础设施：错误模型、日志、EventBus、线程 | 无 | 可复用的 `sixer::*` |
-| **S2** | P0 | M1 DAL 骨架：`TargetConfig/IDebuggerBackend/OpenOCDAdapter(telnet)` + `ProcessGuard` + 解析器 | S1 | 目标连接能力 + MockOpenOCD(telnet) |
+| **S2** | P0 | M1 DAL 骨架：`TargetConfig/IDebuggerBackend/OpenOcdAdapter(telnet)` + `OpenOcdProcess` + 解析器 | S1 | 目标连接能力 + MockOpenOCD(telnet) |
 | **S3** | P0 | M2 Flash：`program`（单命令路径）+ `cancel` | S2 | `sixer-cli flash` 打通 |
 | **S4** | P1 | M5 服务层：`JsonRpcServer` + 鉴权 + 事件；**全方法注册为 stub** | S3 | 冻结 API 面 |
 | **S5** | P1 | M5 McpAdapter：MCP tools ↔ JSON-RPC | S4 | Claude/Codex 可调用 |
-| **S6** | P2 | M1 RDP 扩展 + M3 Debug 全部 + disasm + SamplerProfiler | S2,S4 | 调试核心 |
+| **S6** | P2 | M1 RDP 扩展 + M3 Debug 全部 + disasm + Sampler | S2,S4 | 调试核心 |
 | **S7** | P3 | M4 Trace（SWO/ITM）+ dwarf 轻量解析 → 源码级 | S2,S4,S6 | trace+火焰图+源码定位 |
 | **S8** | P4 | M7 完整工程模型 + M6 GUI | S5,S6,S7 | Keil 式工作台 |
 
@@ -198,15 +198,15 @@ struct TargetEvent {
 // ---- 寄存器模型（架构无关：按名称访问，DAL 以上全部通用）----
 // 寄存器名与顺序由后端从目标描述上报（GDB-RDP 的 qXfer:features:read / 静态目标表）。
 // 新增架构（RISC-V/Xtensa/Cortex-A）只改后端与 ArchInfo，不动任何上层代码。
-struct Reg { std::string name; uint8_t width; uint64_t value; };
+struct Register { std::string name; uint8_t width; uint64_t value; };
 struct ArchInfo {
     std::string isa;                   // "cortex-m" | "riscv32" | ...
     uint8_t ptrSize = 4;
     std::vector<std::string> coreRegs; // 核心寄存器名序（含 pc/sp/xpsr…）
 };
-struct RegBank {
+struct RegisterBank {
     ArchInfo arch;
-    std::vector<Reg> regs;             // 按 coreRegs 顺序
+    std::vector<Register> regs;             // 按 coreRegs 顺序
     std::optional<uint64_t> get(std::string_view name) const; // 未知名 → nullopt
     std::optional<uint64_t> get(size_t idx) const;
     bool set(std::string_view name, uint64_t v);
@@ -232,7 +232,7 @@ public:
     virtual void reset(ResetType t) = 0;
     virtual std::vector<uint8_t> readMemory(uint64_t addr, size_t len) = 0;
     virtual void writeMemory(uint64_t addr, const uint8_t* data, size_t len) = 0;
-    virtual RegBank readRegisters() = 0;
+    virtual RegisterBank readRegisters() = 0;
     virtual void writeRegister(std::string_view name, uint64_t value) = 0;
     virtual void setBreakpoint(const Breakpoint& bp) = 0;
     virtual void clearBreakpoint(const Breakpoint& bp) = 0;
@@ -241,10 +241,10 @@ public:
 };
 
 // ---- OpenOCD 后端（唯一实现，S2 只做 telnet 部分）----
-class OpenOCDAdapter final : public IDebuggerBackend { /* ... */ };
+class OpenOcdAdapter final : public IDebuggerBackend { /* ... */ };
 
 // ---- 进程看门狗 ----
-class OpenOCDProcessGuard {
+class OpenOcdProcess {
 public:
     Result<> start(const TargetConfig& cfg);   // 拉起 + 等端口就绪
     void stop();                               // 优雅退出，超时强杀
@@ -253,10 +253,10 @@ public:
 };
 
 // ---- telnet 输出解析（红级约束落地：禁止原始文本出 DAL）----
-struct CmdResult { bool ok; std::string stdout_; std::string stderr_; int code; };
-class CmdResultParser {
+struct TelnetResponse { bool ok; std::string stdout_; std::string stderr_; int code; };
+class TelnetOutputParser {
 public:
-    static Result<CmdResult> parse(const std::string& raw);
+    static Result<TelnetResponse> parse(const std::string& raw);
 };
 
 // ---- 统一门面：M2/M3/M4 只认它 ----
@@ -270,11 +270,11 @@ public:
     bool isConnected() const;
 
     // 命令通道
-    Result<CmdResult> executeCommand(const std::string& cmd);
+    Result<TelnetResponse> executeCommand(const std::string& cmd);
     // 调试通道（S6 前返回 -6002 未实现）
     Result<std::vector<uint8_t>> readMemory(uint64_t addr, size_t len);
     Result<> writeMemory(uint64_t addr, const std::vector<uint8_t>& data);
-    Result<RegBank> readRegisters();
+    Result<RegisterBank> readRegisters();
     Result<> writeRegister(std::string_view name, uint64_t v);
     Result<> halt(); Result<> run(); Result<> step(); Result<> reset(ResetType);
     Result<> setBreakpoint(const Breakpoint&);
@@ -290,19 +290,100 @@ public:
 } // namespace sixer::dal
 ```
 
-### 4.2 实现子步骤
+### 4.2 实现子步骤（S2 拆分为 6 个子任务）
 
-1. `TargetConfig` / `TargetEvent` / `RegBank` / `Breakpoint` 数据类型（无逻辑，先定）。
-2. `CmdResultParser` + OpenOCD 关键输出 golden 样本（`tests/mocks/openocd/golden/`）。
-3. `OpenOCDProcessGuard`：进程拉起、端口探活、崩溃检测。
-4. `OpenOCDAdapter::executeCommand`（telnet 通道）+ `DeviceController` 门面（调试通道先 stub）。
-5. **S6 追加**：`RdpClient`（GDB Remote 协议客户端）→ 填充调试通道。
+#### S2.1 — 数据类型 + TelnetOutputParser + Golden 样本
+
+**产出**：`src/core/dal/TargetConfig.h`, `TargetEvent.h`, `RegisterBank.h`, `Breakpoint.h`, `TelnetResponse.h`, `TelnetOutputParser.h/.cpp`
+
+- `TargetConfig` / `TargetEvent` / `Register{name,width,value}` / `ArchInfo` / `RegisterBank` / `Breakpoint` / `TelnetResponse` — 纯数据类型，零逻辑。
+- `TelnetOutputParser::Parse()` — 把 OpenOCD telnet 原始输出解析为 `TelnetResponse{ok, stdout_, stderr_, code}`。
+- 收集关键 OpenOCD 输出的 golden 样本到 `tests/mocks/openocd/golden/`（`flash info`、`program` 成功/失败、`halt` 等）。
+- **验收**：Golden 样本全部解析正确；解析失败返回结构化错误码而非原始文本。
+
+#### S2.2 — OpenOcdProcess
+
+**产出**：`src/core/dal/OpenOcdProcess.h/.cpp`
+
+- `Start(cfg)` — 拉起 OpenOCD 子进程 + 轮询 telnet 端口直到就绪或超时。
+- `Stop()` — 优雅退出，超时强杀。
+- `IsAlive()` — 进程存活检查。
+- 崩溃/异常退出 → 触发 `TargetEvent::ProbeLost`（经 event sink 回调）。
+- 状态机：`STOPPED → STARTING → READY → ERROR`。
+- **验收**：启动成功/超时/崩溃三条路径均可测；`Stop()` 后进程已退出。
+
+#### S2.3 — OpenOcdAdapter（telnet）+ DeviceController 门面
+
+**产出**：`src/core/dal/OpenOcdAdapter.h/.cpp`, `DeviceController.h/.cpp`
+
+- `OpenOcdAdapter` 实现 `IDebuggerBackend`：
+  - `Connect()/Disconnect()` — telnet socket 生命周期。
+  - `ExecuteCommand()` — 经 telnet 发命令 → `TelnetOutputParser` 结构化返回。
+  - `SetEventSink()` — 事件回调注册。
+  - 调试通道（`Halt/Resume/Step/ReadMemory/...`）→ **全部返回 -6002 未实现**（等 S6 RDP）。
+- `DeviceController` 门面：
+  - 包装 `OpenOcdAdapter` + `OpenOcdProcess`。
+  - 调试通道透传 stub（-6002）。
+  - `OnEvent()` 订阅 + `AcquireExclusive()` 独占锁。
+- **验收**：Mock 上 `Connect → ExecuteCommand("flash info") → Disconnect` 全链路通。
+
+#### S2.4 — M7 最小子集：ProjectFile + toTargetConfig
+
+**产出**：`src/core/project/ProjectFile.h`, `ProjectManager.h/.cpp`（最小版）
+
+- `ProjectFile` 数据类型（与 §6.7 JSON schema 1:1）。
+- `ProjectManager::ToTargetConfig(ProjectFile) → dal::TargetConfig` — 工程配置 → DAL 连接配置的映射。
+- 不包含 `Load/Save/Validate`（推迟到 S8）。
+- **验收**：`ToTargetConfig` 正确展开默认端口、adapter speed、OpenOCD 参数。
+
+#### S2.5 — MockOpenOCD（telnet 端）
+
+**产出**：`tests/mocks/openocd/MockOpenOCD.h/.cpp`
+
+- 迷你 TCP server，监听 4444。
+- 响应预定义命令（`flash info` / `program` / `halt` / `reset` 等）返回对应的 golden 输出。
+- 支持脚本化注入失败/延迟（测试 error path）。
+- 命令行可独立启动（`./mock_openocd --port 4444`）。
+- **验收**：`telnet localhost 4444` 后输入命令得到预期 golden 输出；注入失败场景返回错误。
+
+#### S2.6 — 集成测试（全链路连通）
+
+**产出**：`tests/integration/test_dal_telnet.cpp`
+
+- 启动 MockOpenOCD → 构造 `TargetConfig` → `OpenOcdProcess` 假连 → `OpenOcdAdapter::ExecuteCommand` → 解析 → 断言。
+- 覆盖：正常命令往返、超时、进程崩溃、解析失败四条路径。
+- `DeviceController` 门面完整走一遍：`Connect → ExecuteCommand → Disconnect`。
+- **验收**：`ctest` 全部通过（无需硬件）。
+
+#### 依赖图与执行顺序
+
+```
+S1 (M8 基础设施)
+ │
+ ├─► S2.1 (数据类型 + Parser + Golden)
+ │      │
+ │      ├─► S2.2 (OpenOcdProcess)
+ │      │      │
+ │      │      └─► S2.3 (Adapter + DeviceController)
+ │      │             │
+ │      │             └─► S2.6 (集成测试)
+ │      │
+ │      ├─► S2.4 (M7 最小子集)
+ │      │
+ │      └─► S2.5 (MockOpenOCD telnet)
+ │             │
+ │             └─► S2.6 (集成测试)
+```
+
+**建议执行顺序**：`S2.1 → (S2.2 + S2.4 + S2.5 并行) → S2.3 → S2.6`
+
+> **S6 追加**：`RdpClient`（GDB Remote 协议客户端）→ 填充调试通道。
 
 ### 4.3 RDP 最小子集（S6）
 
 实现 packet：`?`（状态）· `g/G`（读/写寄存器）· `m/M`（读/写内存）· `Z0/Z1/Z2` + `z0/z1/z2`（断点）· `s`（单步）· `c`（继续）· `qSupported`（协商）。解析用 `+`/`$.../#` 帧格式，超时重发一次。
 
-寄存器名集：Cortex-M 用静态目标表；其余架构经 `qXfer:features:read` 拉取 target description 反查名称，填入 `RegBank.arch`。
+寄存器名集：Cortex-M 用静态目标表；其余架构经 `qXfer:features:read` 拉取 target description 反查名称，填入 `RegisterBank.arch`。
 
 ### 4.4 验收
 
@@ -342,10 +423,10 @@ struct FlashInfo {
 
 // ---- 烧写后端抽象（留缝）----
 // 未来 bootloader/DFU/UART-IAP 等不经过调试器的烧写方式，只实现本接口，
-// 不触碰 DAL 与 DebugSession。首实现为基于 OpenOCD 的 OpenOCDProgrammer。
-class IProgrammer {
+// 不触碰 DAL 与 DebugSession。首实现为基于 OpenOCD 的 OpenOcdFlashDriver。
+class IFlashDriver {
 public:
-    virtual ~IProgrammer() = default;
+    virtual ~IFlashDriver() = default;
     virtual Result<FlashInfo> getFlashInfo() = 0;
     virtual Result<> program(const FlashOptions& opt,
                              std::function<void(const FlashProgress&)> onProgress) = 0;
@@ -353,11 +434,11 @@ public:
     virtual void cancel() = 0;                // 扇区边界生效
 };
 
-class OpenOCDProgrammer final : public IProgrammer { /* 走 dal::DeviceController 命令通道 */ };
+class OpenOcdFlashDriver final : public IFlashDriver { /* 走 dal::DeviceController 命令通道 */ };
 
 class FlashController {
 public:
-    explicit FlashController(std::unique_ptr<IProgrammer> programmer);
+    explicit FlashController(std::unique_ptr<IFlashDriver> programmer);
     void program(const FlashOptions& opt);   // 异步。进度→"flash.progress"，结果→"flash.done"/"flash.failed"
     void cancel();                            // 幂等；扇区边界生效，绝不在擦除中途断线
     Result<> verify(const std::string& imagePath);          // 同步校验
@@ -437,7 +518,7 @@ namespace sixer::server {
 class ApiRouter {
 public:
     ApiRouter(flash::FlashController&, debug::DebugSession&,
-              trace::TraceController&, profiler::SamplerProfiler&,
+              trace::TraceController&, profiler::Sampler&,
               project::ProjectManager&, dal::DeviceController&);
     void registerAll(JsonRpcServer& srv);   // 见 DEVELOPMENT.md §7.2 方法表
 };
@@ -473,9 +554,9 @@ public:
 namespace sixer::debug {
 
 enum class StepMode { Into, Over, OutOf };
-enum class BpKind { Software, Hardware, ReadWatch, WriteWatch };
-using BpId = std::string;      // "bp-1"
-struct Breakpoint { BpId id; uint64_t addr; BpKind kind; bool enabled; uint32_t hitCount; };
+enum class BreakpointKind { Software, Hardware, ReadWatch, WriteWatch };
+using BreakpointId = std::string;      // "bp-1"
+struct Breakpoint { BreakpointId id; uint64_t addr; BreakpointKind kind; bool enabled; uint32_t hitCount; };
 struct SourceLocation { std::string file; int line; bool valid = false; };
 struct Symbol { uint64_t addr; uint64_t size; std::string name; };
 
@@ -493,19 +574,19 @@ public:
     Result<> run();  Result<> halt();  Result<> step(StepMode m);
 
     // 寄存器/内存（透传 DAL + 附加一致性校验）
-    Result<dal::RegBank> readRegisters();
+    Result<dal::RegisterBank> readRegisters();
     Result<> writeRegister(std::string_view name, uint64_t v);
     Result<std::vector<uint8_t>> readMemory(uint64_t addr, size_t len);
     Result<> writeMemory(uint64_t addr, const std::vector<uint8_t>& data);
 
     // 断点
-    Result<BpId> addBreakpoint(uint64_t addr, BpKind kind = BpKind::Software);
-    Result<> removeBreakpoint(BpId id);
+    Result<BreakpointId> addBreakpoint(uint64_t addr, BreakpointKind kind = BreakpointKind::Software);
+    Result<> removeBreakpoint(BreakpointId id);
     Result<std::vector<Breakpoint>> listBreakpoints();
-    Result<> setBreakpointEnabled(BpId id, bool enabled);
+    Result<> setBreakpointEnabled(BreakpointId id, bool enabled);
 
     // 视图
-    Result<std::vector<disasm::Insn>> disassemble(uint64_t addr, size_t count);
+    Result<std::vector<disasm::Instr>> disassemble(uint64_t addr, size_t count);
     Result<SourceLocation> resolveLine(uint64_t addr);      // dwarf
     Result<Symbol> functionAt(uint64_t addr);               // dwarf
 
@@ -519,7 +600,7 @@ public:
 
 ```cpp
 namespace sixer::disasm {
-struct Insn {
+struct Instr {
     uint64_t addr; uint32_t size;
     std::string mnemonic; std::string opStr;
     bool isBranch; bool thumb;
@@ -528,7 +609,7 @@ struct Insn {
 class Disassembler {
 public:
     Disassembler();   // Capstone arm/thumb 双模式初始化
-    Result<std::vector<Insn>> disassemble(const uint8_t* code, size_t len,
+    Result<std::vector<Instr>> disassemble(const uint8_t* code, size_t len,
                                           uint64_t baseAddr, bool thumb);
 };
 }
@@ -610,7 +691,7 @@ public:
 }
 ```
 
-### 8.2 SamplerProfiler 接口
+### 8.2 Sampler 接口
 
 ```cpp
 namespace sixer::profiler {
@@ -624,7 +705,7 @@ struct ProfileConfig {
 struct Frame { std::string name; double self; double total; std::vector<Frame> children; };
 struct ProfileData { size_t sampleCount; std::vector<Frame> trees; };
 
-class SamplerProfiler {
+class Sampler {
 public:
     Result<> start(const ProfileConfig&);
     Result<> stop();
@@ -709,7 +790,7 @@ public:
 | 工程树 | `project.load` / `save` | 加载 `.sixer.json`，显示源文件/镜像 |
 | 连接/烧写栏 | `target.connect`、`flash.program` | 进度条订阅 `flash.progress` |
 | 编辑/反汇编区 | QScintilla + `disasm.range` | 源码/反汇编双栏，同步高亮 |
-| 寄存器窗口 | `reg.read`（周期刷新 on halt） | `RegBank` 表格，双击可写 |
+| 寄存器窗口 | `reg.read`（周期刷新 on halt） | `RegisterBank` 表格，双击可写 |
 | 内存窗口 | `mem.read` | 地址导航 + 十六进制/ASCII |
 | Watch | `mem.read`（表达式→地址） | 简单表达式监视 |
 | 断点栏 | `bp.list` / `add` / `remove` | 命中计数显示 |
@@ -737,7 +818,7 @@ public:
 | `flash.done` / `flash.failed` | FlashController | 服务层、GUI | 结果 / `Error` |
 | `trace.packet` | TraceController | 服务层、GUI | `TracePacket` |
 | `trace.overflow` | TraceController | 服务层、GUI | `{lost}` |
-| `profiler.done` | SamplerProfiler | 服务层、GUI | `ProfileData` |
+| `profiler.done` | Sampler | 服务层、GUI | `ProfileData` |
 | `target.probeLost` | DeviceController | 服务层 | `{}` |
 
 > 服务层把上述主题统一转发为 JSON-RPC `notify`；客户端可订阅任意子集。
@@ -767,11 +848,17 @@ public:
 > 作为开发看板使用：每完成一项打勾。勾完 S1–S7 即达到"AI 可用的完整服务"。
 
 - [ ] **S1** 基础设施：`Error/Result` · `SIXER_LOG` · `EventBus` · `ThreadPool/Strand`
-- [ ] **S2** DAL：数据类型 · `CmdResultParser`+golden · `ProcessGuard` · `executeCommand` · `DeviceController`(调试 stub) · `M7 最小子集 toTargetConfig` · MockOpenOCD(telnet)
+- [ ] **S2** DAL + M7 最小子集（详见 §4.2）：
+  - [ ] S2.1 数据类型 + `TelnetOutputParser` + golden 样本
+  - [ ] S2.2 `OpenOcdProcess`：进程拉起/探活/崩溃检测
+  - [ ] S2.3 `OpenOcdAdapter` telnet 通道 + `DeviceController` 门面（调试 stub）
+  - [ ] S2.4 M7 最小子集：`ProjectFile` + `ToTargetConfig()`
+  - [ ] S2.5 MockOpenOCD telnet 端
+  - [ ] S2.6 集成测试：全链路连通
 - [ ] **S3** Flash：`getFlashInfo` · `program` 单命令 · `verify` · `cancel` · CLI `sixer-cli flash`
 - [ ] **S4** 服务层：`JsonRpcServer` · 鉴权 · 事件桥 · `ApiRouter` 全方法 stub
 - [ ] **S5** MCP：`McpAdapter` 薄桥 · Claude/Codex 配置示例
-- [ ] **S6** 调试：RDP 客户端 · `DebugSession` 全量 · 断点 · disasm(Capstone) · `SamplerProfiler`
+- [ ] **S6** 调试：RDP 客户端 · `DebugSession` 全量 · 断点 · disasm(Capstone) · `Sampler`
 - [ ] **S7** trace+源码级：SWO/ITM `TraceController` · `dwarf` 轻量解析
 - [ ] **S8** 工程完整 + GUI：`ProjectManager` 校验 · `ToolchainDetector` · Qt 工作台
 

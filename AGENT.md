@@ -22,10 +22,10 @@ Claude Code / Codex 通过 MCP 消费同样的能力。硬件能力全部收敛�
 4. **MCP 用薄桥**（官方 Python/TS SDK），C++ 核心只承诺 JSON-RPC；**禁手写 MCP 协议层**。 → DEVELOPMENT.md §3.2
 5. **双通道桥接**：telnet(4444) 批量命令 + GDB-RDP(3333) 精细调试。 → DEVELOPMENT.md §4.1
 6. **接口先行、stub 后填**：服务 API 面 P1 冻结，未实现模块返回 `-6002`。 → IMPLEMENTATION.md §1.3
-7. **寄存器模型架构无关、按名称访问**（`RegBank`=命名列表 + `ArchInfo`）。 → IMPLEMENTATION.md §4.1
+7. **寄存器模型架构无关、按名称访问**（`RegisterBank`=命名列表 + `ArchInfo`）。 → IMPLEMENTATION.md §4.1
 8. **事件 typed 化**（`EventBus<Payload>`），JSON 只在 RPC 边界序列化。 → IMPLEMENTATION.md §3.1 / PERFORMANCE.md §2.1
 9. **错误用 `Result<T>`**；禁止异常作控制流、无 RTTI；编译层 `-fno-exceptions -fno-rtti`。 → FRAMEWORK.md §2
-10. **端口-适配器缝**：`IProgrammer` / `ITraceSource`；`DeviceController` 是上帝门面，仅后端 #2 出现时切片。 → FRAMEWORK.md §4
+10. **端口-适配器缝**：`IFlashDriver` / `ITraceSource`；`DeviceController` 是上帝门面，仅后端 #2 出现时切片。 → FRAMEWORK.md §4
 11. **OpenOCD 版本锁定**（升级 = 显式 release + golden 回归）。 → DEVELOPMENT.md §15.2
 
 ---
@@ -37,7 +37,7 @@ Claude Code / Codex 通过 MCP 消费同样的能力。硬件能力全部收敛�
 | 模块 | 职责 | 主导模式 | 文档 |
 |---|---|---|---|
 | M1 DAL | OpenOCD 唯一接触点（telnet+RDP） | 端口/适配器 + 门面 | IMPLEMENTATION.md §4 |
-| M2 Flash | 烧写（擦/写/校验/取消） | 策略（IProgrammer）+ 状态 | §5 |
+| M2 Flash | 烧写（擦/写/校验/取消） | 策略（IFlashDriver）+ 状态 | §5 |
 | M3 Debug | 执行控制/断点/反汇编/源码级 | 门面 + 状态 + 值对象 | §7 |
 | M4 Trace/Profiler | SWO/ITM + 采样 | 策略（ITraceSource）+ 观察者 | §8 |
 | M5 服务层 | JSON-RPC 路由 + MCP 桥 | 命令路由 + 适配器 + 组合根 | §6 |

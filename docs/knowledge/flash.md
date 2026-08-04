@@ -56,10 +56,10 @@
 - 烧写 ELF 时 OpenOCD 用 `e_entry`/LOAD 段地址；HEX 用记录地址。
 - BIN 必须显式 `baseAddr`，否则 OpenOCD 不知道放哪。
 
-## 7. 其他烧写路径（IProgrammer 留缝的动机）
+## 7. 其他烧写路径（IFlashDriver 留缝的动机）
 
-- **Bootloader/DFU**：目标自己通过 UART/USB/CAN 接收固件，**完全不经过 OpenOCD**——这是 `IProgrammer` 抽象存在的意义（IMPLEMENTATION.md §5）。
-- 实现新 `IProgrammer`（如 `DfuProgrammer`）时：走串口/DFU 协议，接口与 `OpenOCDProgrammer` 完全一致（`getFlashInfo/program/verify/cancel`）。
+- **Bootloader/DFU**：目标自己通过 UART/USB/CAN 接收固件，**完全不经过 OpenOCD**——这是 `IFlashDriver` 抽象存在的意义（IMPLEMENTATION.md §5）。
+- 实现新 `IFlashDriver`（如 `DfuProgrammer`）时：走串口/DFU 协议，接口与 `OpenOcdFlashDriver` 完全一致（`getFlashInfo/program/verify/cancel`）。
 
 ## 8. 常见坑
 
