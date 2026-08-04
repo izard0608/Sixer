@@ -257,8 +257,8 @@ Sixer/
 namespace sixer::dal {
 
 struct TargetEvent {                     // 事件上报
-    enum class Type { Connected, Disconnected, Halted, Resumed,
-                      BreakpointHit, TraceOverflow, ProbeLost, Error };
+    enum class Type { kConnected, kDisconnected, kHalted, kResumed,
+                      kBreakpointHit, kTraceOverflow, kProbeLost, kError };
     Type type;
     uint64_t pc = 0;                     // halted 时有效
     std::string detail;                  // 错误描述
@@ -273,7 +273,7 @@ public:
     virtual void halt() = 0;
     virtual void resume() = 0;
     virtual void step() = 0;
-    virtual void reset(ResetType t) = 0;             // 软件复位 / 硬件复位
+    virtual void reset(ResetKind t) = 0;             // 软件复位 / 硬件复位
     virtual std::vector<uint8_t> readMemory(addr_t addr, size_t len) = 0;
     virtual void writeMemory(addr_t addr, const uint8_t* d, size_t len) = 0;
     virtual RegisterBank readRegisters() = 0;
@@ -555,7 +555,7 @@ class JsonRpcServer {
   },
   "toolchain": { "compiler": "arm-none-eabi-gcc", "objcopy": "arm-none-eabi-objcopy" },
   "image": { "elf": "build/demo.elf", "hex": "build/demo.hex", "bin": "build/demo.bin" },
-  "openocd": { "config": ["target/stm32f4x.cfg", "interface/stlink.cfg"], "adapterSpeedHz": 2000000 },
+  "openocd": { "config": ["target/stm32f4x.cfg", "interface/stlink.cfg"], "adapter_speed_hz": 2000000 },
   "trace": { "swoFreq": 2000000, "ports": [0, 1] }
 }
 ```
