@@ -1,6 +1,6 @@
-// 基准：TopicBus 发布/派发吞吐（PERFORMANCE.md §4：EventBus 必须带 benchmark）。
+// 基准：EventBus 发布/派发吞吐（PERFORMANCE.md §4：EventBus 必须带 benchmark）。
 // 模拟 trace 数据路径：32B 载荷包。
-#include "core/util/TopicBus.h"
+#include "core/util/EventBus.h"
 
 #include <atomic>
 #include <chrono>
@@ -31,7 +31,7 @@ int main() {
 
     // 1) 无订阅者
     {
-        sixer::util::TopicBus<Packet> bus(1 << 16);
+        sixer::util::EventBus<Packet> bus(1 << 16);
         const size_t kWarm = kN / 10;
         for (size_t i = 0; i < kWarm; ++i) bus.Publish(Packet{uint64_t(i), 0, 0, {}, {}});
         const auto t0 = Clock::now();
@@ -44,7 +44,7 @@ int main() {
     }
     // 2) 批量订阅者（batch=64）
     {
-        sixer::util::TopicBus<Packet> bus(1 << 16);
+        sixer::util::EventBus<Packet> bus(1 << 16);
         std::atomic<uint64_t> total{0};
         bus.SubscribeBatched(
             [&](const Packet*, size_t k) { total.fetch_add(k, std::memory_order_relaxed); }, 64);
@@ -71,7 +71,7 @@ int main() {
     }
     // 3) 逐包订阅者
     {
-        sixer::util::TopicBus<Packet> bus(1 << 16);
+        sixer::util::EventBus<Packet> bus(1 << 16);
         std::atomic<uint64_t> total{0};
         bus.Subscribe([&](const Packet&) { total.fetch_add(1, std::memory_order_relaxed); });
         const size_t kWarm = kN / 10;
@@ -95,7 +95,7 @@ int main() {
     }
     // 4) 多生产者（4 线程，批量订阅）
     {
-        sixer::util::TopicBus<Packet> bus(1 << 18);
+        sixer::util::EventBus<Packet> bus(1 << 18);
         std::atomic<uint64_t> total{0};
         bus.SubscribeBatched(
             [&](const Packet*, size_t k) { total.fetch_add(k, std::memory_order_relaxed); }, 64);

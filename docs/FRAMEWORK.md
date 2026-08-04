@@ -198,7 +198,7 @@ template <typename T> class Result { /* ok / fail(code,msg,data) / isOk / value 
 
 ### 5.2 EventBus 事件驱动
 
-- 主题发布/订阅（§4.3）；载荷为**类型化 C++ 值**（`TopicBus<Payload>`），JSON 只在 RPC 边界序列化（PERFORMANCE.md §2.1）。
+- 主题发布/订阅（§4.3）；载荷为**类型化 C++ 值**（`EventBus<Payload>`），JSON 只在 RPC 边界序列化（PERFORMANCE.md §2.1）。
 - 事件与命令分离：**下行命令是同步调用栈，上行事件是异步广播**（§3.3）。
 
 ### 5.3 线程模型模式

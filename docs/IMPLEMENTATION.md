@@ -1,4 +1,4 @@
-# Sixer — 模块实现顺序与接口契约
+  # Sixer — 模块实现顺序与接口契约
 
 > 本文档是 **实现层契约**，与设计文档 `DEVELOPMENT.md` 互补：
 > 设计文档管"为什么这么设计"，本文档管"按什么顺序实现、每个模块要实现哪些接口"。
@@ -111,7 +111,7 @@ public:
     T takeValue();           // 移动语义，检查后调用
 };
 
-using Err = Result<std::monostate>;   // 无值业务方法
+using Status = Result<std::monostate>;   // 无值业务方法
 
 // ---- 日志（spdlog 封装）----
 // 用法：SIXER_LOGI("flash", "write sector {}", n);
@@ -124,11 +124,11 @@ namespace util {
 
 using SubscriptionId = uint64_t;
 
-// 每个主题一个 TopicBus<Payload>：类型安全、零 JSON 开销。
+// 每个主题一个 EventBus<Payload>：类型安全、零 JSON 开销。
 // 性能纪律（PERFORMANCE.md §2.1）：载荷是类型化 C++ 值，JSON 序列化只发生在 RPC 边界；
 // 高频主题（trace.packet）经批量订阅 + 环形缓冲，不逐包回调。
 template <typename Payload>
-class TopicBus {
+class EventBus {
 public:
     SubscriptionId subscribe(std::function<void(const Payload&)> cb);
     // 批量投递（高频主题专用）：攒满 batch 或 flush 时一次回调
@@ -605,7 +605,7 @@ public:
     bool isRunning() const;
     Result<std::vector<TracePacket>> dump(uint32_t maxCount);  // 委托 src.read
     Result<uint64_t> lostCount();                             // 溢出统计(-4002)
-    // 流式：TopicBus<TracePacket> 批量订阅（攒批 + 环形缓冲），见 PERFORMANCE.md §2.1
+    // 流式：EventBus<TracePacket> 批量订阅（攒批 + 环形缓冲），见 PERFORMANCE.md §2.1
 };
 }
 ```
@@ -745,7 +745,7 @@ public:
 > **载荷约定（F5）**：所有事件载荷顶层携带 `sessionId`；多核/多目标时再加 `domainId`。
 > 现在不加实现，仅约定字段存在性——将来加维度是加字段，而非改结构。
 >
-> **载荷类型（性能）**：事件载荷为类型化 C++ 值（`TopicBus<Payload>`），JSON 序列化仅在 RPC 边界发生，见 PERFORMANCE.md §2.1。
+> **载荷类型（性能）**：事件载荷为类型化 C++ 值（`EventBus<Payload>`），JSON 序列化仅在 RPC 边界发生，见 PERFORMANCE.md §2.1。
 
 ### 11.2 依赖矩阵
 

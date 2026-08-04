@@ -1,13 +1,13 @@
 #pragma once
-/// @file TopicBus.h
+/// @file EventBus.h
 /// @brief 类型化发布-订阅事件总线。
 ///
-/// 每个事件主题实例化为一个 TopicBus\<Payload\>，载荷为类型化 C++ 值（非 JSON），
+/// 每个事件主题实例化为一个 EventBus\<Payload\>，载荷为类型化 C++ 值（非 JSON），
 /// JSON 序列化仅在 RPC 边界发生。
 ///
 /// 使用示例：
 /// @code
-///   TopicBus<Packet> traceBus(4096);
+///   EventBus<Packet> traceBus(4096);
 ///
 ///   // 批量订阅（高频路径推荐）
 ///   auto sid = traceBus.SubscribeBatched([](const Packet* ps, size_t n) {
@@ -44,7 +44,7 @@ namespace sixer::util {
     using SubscriptionId = uint64_t;
 
     template <typename Payload>
-    class TopicBus {
+    class EventBus {
     public:
         // ====================================================================
         //  公开接口
@@ -52,7 +52,7 @@ namespace sixer::util {
 
         /// @brief 构造有界环形事件总线。
         /// @param capacity 环容量（槽位数），默认 4096。
-        explicit TopicBus(size_t capacity = 4096) :
+        explicit EventBus(size_t capacity = 4096) :
             cap_(capacity) {
             slots_ = std::make_unique<Slot[]>(capacity);
             for (size_t i = 0; i < capacity; ++i)
@@ -61,7 +61,7 @@ namespace sixer::util {
         }
 
         /// @brief 停止派发线程并回收未消费的事件。
-        ~TopicBus() {
+        ~EventBus() {
             // 设置 stop_ 标志 → notify_all 唤醒派发线程 → join 等待退出。
             // 派发线程退出后槽位独占访问，无需锁：遍历 seq 轮次判定，回收仍持有载荷的槽位。
             stop_.store(true, std::memory_order_release);
@@ -78,8 +78,8 @@ namespace sixer::util {
             }
         }
 
-        TopicBus(const TopicBus&) = delete;
-        TopicBus& operator=(const TopicBus&) = delete;
+        EventBus(const EventBus&) = delete;
+        EventBus& operator=(const EventBus&) = delete;
 
         /// @brief 添加逐包订阅者。
         /// @param cb 逐包回调，每次 Publish 对应一次 cb(payload)。

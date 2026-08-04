@@ -39,7 +39,7 @@
 ### 2.1 Trace 数据路径（最高杠杆）
 
 1. **事件 typed 化，JSON 只在 RPC 边界**（契约已改，见 IMPLEMENTATION.md §3.1）：
-   内部 `EventBus` 用 `TopicBus<Payload>` 传类型化值，**禁止在事件路径做 `nlohmann::json` 序列化**；
+   内部 `EventBus` 用 `EventBus<Payload>` 传类型化值，**禁止在事件路径做 `nlohmann::json` 序列化**；
    只有 `JsonRpcServer::notify` 发往客户端时才序列化。
 2. **零拷贝环形缓冲**：trace 读线程预分配大连续缓冲，解析就地、按需拷贝；**绝不逐包 `new`/分配**。
 3. **批量投递**：攒 N 包（默认 64）一次回调（`subscribeBatched`），避免逐包 `std::function` 分发。

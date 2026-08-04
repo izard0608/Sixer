@@ -38,14 +38,14 @@ int main() {
         Json data;
         data["sector"] = 12;
         data["expected"] = "0xAB";
-        auto r = sixer::Err::Fail(sixer::kErrVerifyMismatch, "mismatch", data);
+        auto r = sixer::Status::Fail(sixer::kErrVerifyMismatch, "mismatch", data);
         CHECK(!r.IsOk());
         CHECK(r.GetError().data["sector"] == Json(12));
         CHECK(r.GetError().data["expected"] == Json("0xAB"));
     }
     // Err::Ok
     {
-        auto r = sixer::Err::Ok();
+        auto r = sixer::Status::Ok();
         CHECK(r.IsOk());
     }
     // 错误码常量表抽查（Google 风格 kPascalCase）

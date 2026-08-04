@@ -7,7 +7,7 @@
 ///   data 为 nlohmann::json，可嵌入扇区号/地址/期望值等结构化诊断信息供 AI 消费。
 /// - Result\<T\> 是类 monad 业务返回值，替代异常作为控制流（编译层 -fno-exceptions）。
 ///   成功路径返回 T，失败路径返回 Error；通过 IsOk() 或 operator bool 判定。
-/// - Err = Result\<std::monostate\> 用于无返回值的业务方法。
+/// - Status = Result\<std::monostate\> 用于无返回值的业务方法。
 ///
 /// @note 禁止跨模块裸抛异常；异步回调内禁止抛异常（经 EventBus 中转）。
 /// @note Value() / GetError() / TakeValue() 在未检查时触发 debug 断言（NDEBUG 下 UB）。
@@ -19,9 +19,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include "Json.h"
+
 namespace sixer {
-    /// @brief 项目级 JSON 类型别名，引入第三方 nlohmann::json 作为唯一结构化数据载体。
-    using Json = nlohmann::json;
 
     // ========================================================================
     //  Error — 全项目唯一错误表示
@@ -173,5 +173,5 @@ namespace sixer {
     };
 
     /// @brief 无值 Result 别名，用于仅需报告成功/失败的业务方法（如 connect/disconnect）。
-    using Err = Result<std::monostate>;
+    using Status = Result<std::monostate>;
 } // namespace sixer

@@ -1,5 +1,5 @@
 // S1 验收：EventBus 顺序/批量/退订/满丢弃（IMPLEMENTATION.md §3.3）。
-#include "core/util/TopicBus.h"
+#include "core/util/EventBus.h"
 
 #include <atomic>
 #include <chrono>
@@ -32,7 +32,7 @@ static bool WaitUntil(P pred, int ms = 8000) {
 int main() {
     // 1) 单生产者 FIFO：严格保序
     {
-        sixer::util::TopicBus<int> bus;
+        sixer::util::EventBus<int> bus;
         std::vector<int> got;
         std::mutex m;
         bus.Subscribe([&](const int& v) {
@@ -50,7 +50,7 @@ int main() {
     }
     // 2) 批量订阅
     {
-        sixer::util::TopicBus<int> bus;
+        sixer::util::EventBus<int> bus;
         std::vector<int> all;
         std::mutex m;
         bus.SubscribeBatched(
@@ -70,7 +70,7 @@ int main() {
     }
     // 3) 退订
     {
-        sixer::util::TopicBus<int> bus;
+        sixer::util::EventBus<int> bus;
         std::atomic<int> count{0};
         auto id = bus.Subscribe([&](const int&) { count.fetch_add(1, std::memory_order_relaxed); });
         bus.Publish(1);
@@ -83,7 +83,7 @@ int main() {
     // 4) 多生产者
     {
         constexpr size_t kThreads = 4, kPer = 10000, kTotal = kThreads * kPer;
-        sixer::util::TopicBus<uint64_t> bus(1 << 17);
+        sixer::util::EventBus<uint64_t> bus(1 << 17);
         std::atomic<size_t> got{0};
         bus.Subscribe([&](const uint64_t&) { got.fetch_add(1, std::memory_order_relaxed); });
         std::vector<std::thread> ths;
@@ -96,7 +96,7 @@ int main() {
     }
     // 5) 无订阅者丢弃
     {
-        sixer::util::TopicBus<int> bus;
+        sixer::util::EventBus<int> bus;
         constexpr int kN = 1000;
         for (int i = 0; i < kN; ++i) bus.Publish(i);
         CHECK(bus.Dropped() == static_cast<uint64_t>(kN));
@@ -104,7 +104,7 @@ int main() {
     // 6) 环满丢弃
     {
         constexpr size_t kCap = 8;
-        sixer::util::TopicBus<uint64_t> bus(kCap);
+        sixer::util::EventBus<uint64_t> bus(kCap);
         std::atomic<uint64_t> got{0};
         bus.Subscribe([&](const uint64_t&) {
             got.fetch_add(1, std::memory_order_relaxed);
@@ -119,7 +119,7 @@ int main() {
     }
     // 7) 订阅 ID 唯一
     {
-        sixer::util::TopicBus<int> bus;
+        sixer::util::EventBus<int> bus;
         auto a = bus.Subscribe([](const int&) {});
         auto b = bus.Subscribe([](const int&) {});
         CHECK(a != b);
@@ -130,16 +130,16 @@ int main() {
     // 8) 构造后立即销毁不崩溃
     {
         for (int i = 0; i < 100; ++i) {
-            sixer::util::TopicBus<int> bus(16);
+            sixer::util::EventBus<int> bus(16);
             bus.Subscribe([](const int&) {});
             for (int j = 0; j < 10; ++j) bus.Publish(j);
         }
     }
 
     if (failures == 0) {
-        std::printf("test_topicbus: PASS\n");
+        std::printf("test_eventbus: PASS\n");
         return 0;
     }
-    std::fprintf(stderr, "test_topicbus: %d failure(s)\n", failures);
+    std::fprintf(stderr, "test_eventbus: %d failure(s)\n", failures);
     return 1;
 }

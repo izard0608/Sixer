@@ -23,7 +23,7 @@ Claude Code / Codex 通过 MCP 消费同样的能力。硬件能力全部收敛�
 5. **双通道桥接**：telnet(4444) 批量命令 + GDB-RDP(3333) 精细调试。 → DEVELOPMENT.md §4.1
 6. **接口先行、stub 后填**：服务 API 面 P1 冻结，未实现模块返回 `-6002`。 → IMPLEMENTATION.md §1.3
 7. **寄存器模型架构无关、按名称访问**（`RegBank`=命名列表 + `ArchInfo`）。 → IMPLEMENTATION.md §4.1
-8. **事件 typed 化**（`TopicBus<Payload>`），JSON 只在 RPC 边界序列化。 → IMPLEMENTATION.md §3.1 / PERFORMANCE.md §2.1
+8. **事件 typed 化**（`EventBus<Payload>`），JSON 只在 RPC 边界序列化。 → IMPLEMENTATION.md §3.1 / PERFORMANCE.md §2.1
 9. **错误用 `Result<T>`**；禁止异常作控制流、无 RTTI；编译层 `-fno-exceptions -fno-rtti`。 → FRAMEWORK.md §2
 10. **端口-适配器缝**：`IProgrammer` / `ITraceSource`；`DeviceController` 是上帝门面，仅后端 #2 出现时切片。 → FRAMEWORK.md §4
 11. **OpenOCD 版本锁定**（升级 = 显式 release + golden 回归）。 → DEVELOPMENT.md §15.2
@@ -81,5 +81,5 @@ Claude Code / Codex 通过 MCP 消费同样的能力。硬件能力全部收敛�
 ## 7. 当前进度
 
 - **已完成**：全部文档（四件套 + knowledge/ 10 篇）；尚未写代码。
-- **下一步**：S1 — M8 基础设施（错误模型 `Result<T>`、日志、`TopicBus`、线程工具），见 IMPLEMENTATION.md §12 检查表。
+- **下一步**：S1 — M8 基础设施（错误模型 `Result<T>`、日志、`EventBus`、线程工具），见 IMPLEMENTATION.md §12 检查表。
 - 里程碑评审点：P1 末 MCP 薄桥取舍、P2 末 DWARF 自研 vs LLVM。

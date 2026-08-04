@@ -25,7 +25,8 @@ add_library(sixer_util STATIC
   src/core/util/Error.h
   src/core/util/Log.h
   src/core/util/Log.cpp
-  src/core/util/TopicBus.h
+  src/core/util/EventBus.h
+  src/core/util/Json.h
   src/core/util/ThreadPool.h
   src/core/util/Strand.h
 )
@@ -43,7 +44,7 @@ target_link_libraries(sixer_util PUBLIC Threads::Threads)
 # 单元测试（纯逻辑，无需硬件）
 # =====================================================================
 enable_testing()
-foreach(t error json topicbus log pool)
+foreach(t error json eventbus log pool)
   add_executable(test_${t} tests/unit/test_${t}.cpp)
   target_link_libraries(test_${t} PRIVATE sixer_util)
   target_compile_options(test_${t} PRIVATE -Wall -Wextra -Werror -O2)
@@ -53,6 +54,6 @@ endforeach()
 # =====================================================================
 # 基准（PERFORMANCE.md §4：解析器/EventBus 必须带 benchmark 单测）
 # =====================================================================
-add_executable(bench_topicbus tests/benchmark/bench_topicbus.cpp)
-target_link_libraries(bench_topicbus PRIVATE sixer_util)
-target_compile_options(bench_topicbus PRIVATE -Wall -Wextra -Werror -O2)
+add_executable(bench_eventbus tests/benchmark/bench_eventbus.cpp)
+target_link_libraries(bench_eventbus PRIVATE sixer_util)
+target_compile_options(bench_eventbus PRIVATE -Wall -Wextra -Werror -O2)

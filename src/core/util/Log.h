@@ -133,7 +133,7 @@ namespace sixer::log {
 #define SIXER_LOG(scope, level, ...) \
     ::sixer::log::Logger::Instance().Logf(level, scope, __VA_ARGS__)
     /// @brief TRACE 级别日志宏。
-#define SIXER_LOG_TRACE(scope, ...) SIXER_LOG(scope, ::sixer::log::Level::kTrace, __VA_ARGS__)
+#define SIXER_LOGT(scope, ...)      SIXER_LOG(scope, ::sixer::log::Level::kTrace, __VA_ARGS__)
     /// @brief DEBUG 级别日志宏。
 #define SIXER_LOGD(scope, ...)      SIXER_LOG(scope, ::sixer::log::Level::kDebug, __VA_ARGS__)
     /// @brief INFO 级别日志宏。
