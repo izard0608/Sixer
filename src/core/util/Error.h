@@ -2,15 +2,12 @@
 /// @file Error.h
 /// @brief 全项目统一的错误载体和业务返回值容器。
 ///
-/// 核心设计：
-/// - Error 按 DEVELOPMENT.md §9 错误码体系携带 code + message + data，
-///   data 为 nlohmann::json，可嵌入扇区号/地址/期望值等结构化诊断信息供 AI 消费。
-/// - Result\<T\> 是类 monad 业务返回值，替代异常作为控制流（编译层 -fno-exceptions）。
-///   成功路径返回 T，失败路径返回 Error；通过 IsOk() 或 operator bool 判定。
-/// - Status = Result\<std::monostate\> 用于无返回值的业务方法。
+/// Error 携带 code + message + data，data 可嵌入扇区号/地址/期望值等结构化诊断信息。
+/// Result\<T\> 是类 monad 业务返回值，成功时持有 T，失败时持有 Error。
+/// Status = Result\<std::monostate\> 用于无返回值的业务方法。
 ///
-/// @note 禁止跨模块裸抛异常；异步回调内禁止抛异常（经 EventBus 中转）。
-/// @note Value() / GetError() / TakeValue() 在未检查时触发 debug 断言（NDEBUG 下 UB）。
+/// @note 禁止跨模块裸抛异常；异步回调内禁止抛异常。
+/// @note Value() / GetError() / TakeValue() 在未检查时触发 debug 断言。
 
 #include <cassert>
 #include <string>
@@ -28,11 +25,8 @@ namespace sixer {
     // ========================================================================
 
     /// @brief 结构化错误，全项目唯一错误表示。
-    ///
-    /// error::data 携带定位信息（扇区号/地址/期望值等），使 AI/CLI 客户端无需解析
-    /// message 字符串即可完成诊断。
     struct Error {
-        /// @brief 错误码，按 DEVELOPMENT.md §9 分区间，负值。
+        /// @brief 错误码，负值。
         int code = 0;
         /// @brief 人类可读的简短错误描述（英文）。
         std::string message;

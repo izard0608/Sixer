@@ -2,9 +2,8 @@
 /// @file ErrorCodes.h
 /// @brief 全项目统一错误码常量定义。
 ///
-/// 按 DEVELOPMENT.md §9 错误码体系分区间编排，负域由业务错误占用，
-/// -32700..-32600 保留给 JSON-RPC 2.0 标准错误。所有业务方法必须从本表选取错误码，
-/// 禁止散落魔法数字。
+/// 负值按区间分类：-1xxx 传输/DAL、-2xxx 目标、-3xxx 烧写、-4xxx Trace/Profiler、
+/// -5xxx 服务/安全、-6xxx 内部。-32700..-32600 保留给 JSON-RPC 2.0 标准错误。
 
 namespace sixer {
 
