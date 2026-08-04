@@ -39,6 +39,7 @@ namespace sixer::dal {
 
         TelnetResponse resp;
         resp.ok = true;
+        resp.code = 0; // 成功时 code 明确置 0（避免依赖默认值）
 
         std::string out_buf;
         std::string err_buf;

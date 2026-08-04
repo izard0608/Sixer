@@ -91,8 +91,8 @@ static void test_crash_detection() {
     // 状态应为 kError
     CHECK(proc.GetState() == OpenOcdProcess::State::kError);
 
-    // 理论上 ProbeLost 可能已触发（取决于竞态），但至少不影响后续流程
-    (void)probeLostFired;
+    // kStarting 状态崩溃不应触发 ProbeLost（由 Start() 返回值报告）
+    CHECK(!probeLostFired);
 }
 
 /// @brief 启动 ping -n 5 127.0.0.1（~4s，不开端口），验证 Start 在超时后失败。

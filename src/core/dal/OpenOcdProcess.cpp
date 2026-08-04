@@ -198,8 +198,11 @@ void OpenOcdProcess::Stop() {
 
     SIXER_LOGI("dal", "Stopping OpenOCD (state={})", ToString(current));
 
-    // 清除回调，防止 Stop() 期间触发
-    event_cb_ = {};
+    // 清除回调（持锁，避免与 SetEventCallback data race），防止 Stop() 期间触发
+    {
+        std::lock_guard lock(mutex_);
+        event_cb_ = {};
+    }
 
     // 先标记停止意图，防止 watchdog 误判崩溃
     watchdog_stop_ = true;
@@ -284,9 +287,22 @@ void OpenOcdProcess::WatchdogLoop() {
     DWORD exitCode = 0;
     GetExitCodeProcess(h, &exitCode);
 
-    SIXER_LOGW("dal", "OpenOCD exited unexpectedly (exit code={})", exitCode);
+    // 仅在 kReady 状态崩溃时触发 ProbeLost —— kStarting 时崩溃由 Start()
+    // 通过返回值直接报告，避免消费者收到双重通知（返回值 + 事件）。
+    {
+        std::lock_guard lock(mutex_);
+        if (state_ != State::kReady) {
+            SIXER_LOGW("dal",
+                       "OpenOCD exited during startup (exit code={}), "
+                       "skipping ProbeLost (Start() will report)",
+                       exitCode);
+            state_ = State::kError;
+            return;
+        }
+        state_ = State::kError;
+    }
 
-    SetState(State::kError);
+    SIXER_LOGW("dal", "OpenOCD crashed unexpectedly (exit code={})", exitCode);
 
     // 触发 ProbeLost 回调
     std::function<void(const TargetEvent&)> cb;
@@ -338,7 +354,15 @@ bool OpenOcdProcess::ProbePort(uint16_t port) {
     timeval tv{0, 200000}; // 200ms 单次探测超时
 
     rc = select(0, nullptr, &writeSet, nullptr, &tv);
-    return rc > 0;
+    if (rc <= 0)
+        return false;
+
+    // select 返回 writable ≠ 连接真正成功（防火墙 drop 等场景）。
+    // 用 SO_ERROR 确认 socket 无待处理错误。
+    int soErr = 0;
+    int soLen = sizeof(soErr);
+    getsockopt(sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soErr), &soLen);
+    return soErr == 0;
 }
 
 // ========================================================================

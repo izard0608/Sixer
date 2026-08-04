@@ -144,6 +144,20 @@ int main() {
         CHECK(r.Value().output.find('>') == std::string::npos); // '>' 已过滤
     }
 
+    // 11) reset halt 成功输出（golden: reset_halt.txt）
+    {
+        const char* raw =
+            "target halted due to debug-request, current mode: Thread\n"
+            "xPSR: 0x01000000 pc: 0x08000000 msp: 0x20005000\n";
+        auto r = TelnetOutputParser::Parse(raw);
+        CHECK(r.IsOk());
+        const auto& resp = r.Value();
+        CHECK(resp.ok);
+        CHECK(resp.code == 0);
+        CHECK(resp.output.find("pc: 0x08000000") != std::string::npos);
+        CHECK(resp.error_text.empty());
+    }
+
     if (failures == 0) {
         std::printf("test_telnet_parser: PASS\n");
         return 0;
