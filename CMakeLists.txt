@@ -50,8 +50,13 @@ add_library(sixer_dal STATIC
   src/core/dal/Breakpoint.h
   src/core/dal/TelnetParser.h
   src/core/dal/TelnetParser.cpp
+  src/core/dal/IDebuggerBackend.h
   src/core/dal/OpenOcdProcess.h
   src/core/dal/OpenOcdProcess.cpp
+  src/core/dal/OpenOcdAdapter.h
+  src/core/dal/OpenOcdAdapter.cpp
+  src/core/dal/DeviceController.h
+  src/core/dal/DeviceController.cpp
 )
 target_link_libraries(sixer_dal PUBLIC sixer_util)
 target_compile_options(sixer_dal PRIVATE -Wall -Wextra -Werror -O2)
@@ -63,7 +68,7 @@ endif()
 # 单元测试（纯逻辑，无需硬件）
 # =====================================================================
 enable_testing()
-foreach(t error json eventbus log pool telnet_parser register_bank openocd_process)
+foreach(t error json eventbus log pool telnet_parser register_bank openocd_process openocd_adapter device_controller)
   add_executable(test_${t} tests/unit/test_${t}.cpp)
   target_link_libraries(test_${t} PRIVATE sixer_util sixer_dal)
   target_compile_options(test_${t} PRIVATE -Wall -Wextra -Werror -O2)

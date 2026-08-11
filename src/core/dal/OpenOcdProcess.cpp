@@ -38,7 +38,7 @@ namespace {
         }
         bool ok_ = false;
     };
-    const WinSockInit g_wsa; // 程序启动时初始化一次
+    [[maybe_unused]] const WinSockInit g_wsa; // 程序启动时初始化一次（仅副作用：WSAStartup）
 
     /// @brief 关闭 socket（RAII helper）。
     struct SocketCloser {
