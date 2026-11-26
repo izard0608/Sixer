@@ -4,8 +4,9 @@
 > 设计文档管"为什么这么设计"，本文档管"按什么顺序实现、每个模块要实现哪些接口"。
 >
 > **核心原则：接口先行，实现后填。**
-> 服务层 API 面在 P1 冻结为完整契约；各模块先注册 stub（返回 `-6002 未实现`），
-> 再按阶段逐个填实。GUI / AI / CLI 从一开始就面向稳定契约开发。
+> 服务层完整 API 面在 P1 冻结为契约；当前已先落地最小 stdio/NDJSON JSON-RPC
+> 入口（`sixer_rpc`）和变量监视方法，TCP/WebSocket、鉴权、事件广播及完整业务面
+> 按阶段继续填实。GUI / AI / CLI 从一开始就面向稳定契约开发。
 
 ---
 
@@ -48,12 +49,12 @@ M5 服务层（依赖 M2/M3/M4/M7 的模块 API）
 |---|---|---|---|---|
 | **S1** | P0 | M8 基础设施：错误模型、日志、EventBus、线程 | 无 | 可复用的 `sixer::*` |
 | **S2** | P0 | M1 DAL 骨架：`TargetConfig/IDebuggerBackend/OpenOcdAdapter(telnet)` + `OpenOcdProcess` + 解析器 | S1 | 目标连接能力 + MockOpenOCD(telnet) |
-| **S3** | P0 | M2 Flash：`program`（单命令路径）+ `cancel` | S2 | `sixer-cli flash` 打通 |
-| **S4** | P1 | M5 服务层：`JsonRpcServer` + 鉴权 + 事件；**全方法注册为 stub** | S3 | 冻结 API 面 |
-| **S5** | P1 | M5 McpAdapter：MCP tools ↔ JSON-RPC | S4 | Claude/Codex 可调用 |
-| **S6** | P2 | M1 RDP 扩展 + M3 Debug 全部 + disasm + Sampler | S2,S4 | 调试核心 |
-| **S7** | P3 | M4 Trace（SWO/ITM）+ dwarf 轻量解析 → 源码级 | S2,S4,S6 | trace+火焰图+源码定位 |
-| **S8** | P4 | M7 完整工程模型 + M6 GUI | S5,S6,S7 | Keil 式工作台 |
+| **S3** | P0 | M3 Debug 最小闭环：halt/resume/step/soft reset/hard reset（经 telnet） | S2 | Mock 流程已通过 CTest；真实硬件待设备验收 |
+| **S4** | P1 | M1 RDP + M3 Debug 数据能力：寄存器/内存/断点 + `DebugSession` | S2,S3 | GDB-RSP DAL、最小 RDP mock、集成测试及 `DebugSession` 基础实现已通过 CTest；真实硬件待验收 |
+| **S5** | P1 | M5 服务层：`JsonRpcServer` + 鉴权 + 事件；未完成方法注册为 stub | S3,S4 | Debug API 可调用 |
+| **S6** | P2 | M5 McpAdapter：MCP tools ↔ JSON-RPC；M3 disasm + Sampler | S5 | AI/CLI 可用的调试工作流 |
+| **S7** | P3 | M2 Flash（延期）+ M4 Trace（SWO/ITM）+ 源码级符号定位 | S2,S4 | 烧写与分析能力补齐 |
+| **S8** | P4 | M7 完整工程模型 + M6 GUI | S6,S7 | 浏览器 Debug 工作台已交付；Qt 式完整工作台后续 |
 
 > M7 的**最小子集**（从工程/参数生成 `TargetConfig`）提前到 S2 一起做；
 > 工具链探测（`ToolchainDetector`）推迟到 P4，无构建集成不需要。
@@ -62,7 +63,7 @@ M5 服务层（依赖 M2/M3/M4/M7 的模块 API）
 
 - **DAL 先于一切业务模块**：M2/M3/M4 全部消费同一套 `DeviceController` 门面，接口先稳定，各模块并行开发不互相阻塞。
 - **服务层先于完整业务实现**：stub 机制让 API 面冻结，AI/GUI/CLI 不必等模块做完。
-- **烧写先行**：P0 就能端到端验证 DAL 文本解析质量（这是全项目最大风险）。
+- **Debug 先行**：先用 telnet 打通低成本执行控制，再以 OpenOCD GDB server 完成数据访问与断点；烧写推迟到 Debug 工作流稳定后。
 - **trace 放最后**：它依赖调试链路稳定，且 mock 成本最高。
 
 ---
@@ -167,7 +168,7 @@ void requireField(const nlohmann::json& j, std::string_view k); // 失败抛 →
 
 ## 4. M1 设备抽象层 DAL
 
-**阶段**：S2（telnet）→ S6（RDP）· **依赖**：M8 · **测试**：MockOpenOCD（telnet/RDP 双端口）
+**阶段**：S2（telnet）→ S4（GDB-RSP）· **依赖**：M8 · **测试**：MockOpenOCD 提供 telnet；独立 GDB-RSP mock 已加入并通过 CTest（6/6）
 
 ### 4.1 接口清单
 
@@ -271,7 +272,7 @@ public:
 
     // 命令通道
     Result<TelnetResponse> executeCommand(const std::string& cmd);
-    // 调试通道（S6 前返回 -6002 未实现）
+    // 基础执行控制由 OpenOCD telnet 命令实现；数据访问/断点待 S4 RDP 阶段。
     Result<std::vector<uint8_t>> readMemory(uint64_t addr, size_t len);
     Result<> writeMemory(uint64_t addr, const std::vector<uint8_t>& data);
     Result<RegisterBank> readRegisters();
@@ -320,12 +321,13 @@ public:
   - `Connect()/Disconnect()` — telnet socket 生命周期。
   - `ExecuteCommand()` — 经 telnet 发命令 → `TelnetOutputParser` 结构化返回。
   - `SetEventSink()` — 事件回调注册。
-  - 调试通道（`Halt/Resume/Step/ReadMemory/...`）→ **全部返回 -6002 未实现**（等 S6 RDP）。
+  - 执行控制（`Halt/Resume/Step/Reset`）→ 映射 OpenOCD telnet 命令；需连接后调用。
+  - 内存/寄存器/断点 → **返回 -6002 未实现**，待 S4 RDP 阶段。
 - `DeviceController` 门面：
   - 包装 `OpenOcdAdapter` + `OpenOcdProcess`。
-  - 调试通道透传 stub（-6002）。
+  - 执行控制命令透传；尚未实现的数据访问/断点返回 stub（-6002）。
   - `OnEvent()` 订阅 + `AcquireExclusive()` 独占锁。
-- **验收**：Mock 上 `Connect → ExecuteCommand("flash info") → Disconnect` 全链路通。
+- **验收**：Mock 上 `Connect → ExecuteCommand/Halt/Resume/Step/Reset → Disconnect` 全链路通；未连接调用返回目标未连接错误。
 
 #### S2.4 — M7 最小子集：ProjectFile + toTargetConfig
 
@@ -377,24 +379,24 @@ S1 (M8 基础设施)
 
 **建议执行顺序**：`S2.1 → (S2.2 + S2.4 + S2.5 并行) → S2.3 → S2.6`
 
-> **S6 追加**：`RdpClient`（GDB Remote 协议客户端）→ 填充调试通道。
+> **S4 追加**：通过 OpenOCD GDB server（RDP）填充数据访问与断点能力；执行控制继续走 telnet 命令通道。
 
-### 4.3 RDP 最小子集（S6）
+### 4.3 GDB-RSP 最小子集（S4）
 
-实现 packet：`?`（状态）· `g/G`（读/写寄存器）· `m/M`（读/写内存）· `Z0/Z1/Z2` + `z0/z1/z2`（断点）· `s`（单步）· `c`（继续）· `qSupported`（协商）。解析用 `+`/`$.../#` 帧格式，超时重发一次。
+当前实现 packet：`g`（读寄存器）· `P`（写单寄存器）· `m/M`（读/写内存）· `Z0/Z1/Z2/Z3` + `z0/z1/z2/z3`（断点/读写监视点）。解析用 `+`/`$.../#` 帧格式，负确认时重发一次。`?`、`G`、`s`、`c`、`qSupported` 尚未实现。
 
 寄存器名集：Cortex-M 用静态目标表；其余架构经 `qXfer:features:read` 拉取 target description 反查名称，填入 `RegisterBank.arch`。
 
 ### 4.4 验收
 
 - telnet 侧：MockOpenOCD 返回 golden 输出，`executeCommand` 解析全部通过。
-- RDP 侧（S6）：Mock 上跑 `connect → halt → 读寄存器/内存 → 断点命中 → resume`。
+- RDP 侧（S4）：Mock 已覆盖客户端当前实现的 `connect → 读写寄存器/内存 → 设置/清除断点`，相关 Debug 测试目标已构建且 CTest 6/6 通过。执行控制由 S3 telnet 通道覆盖；真实硬件仍待设备验收。
 
 ---
 
 ## 5. M2 烧写模块 Flash
 
-**阶段**：S3 · **依赖**：M1(M8) · **测试**：MockOpenOCD telnet
+**阶段**：S7（延期）· **依赖**：M1(M8) · **测试**：MockOpenOCD telnet
 
 ### 5.1 接口清单
 
@@ -459,9 +461,9 @@ public:
 ### 5.3 实现子步骤
 
 1. `FlashInfo` + `getFlashInfo`（`flash info` 解析 → 缓存扇区表）。
-2. `program` 单命令路径：`program <img> verify reset exit`（P0）。
+2. `program` 单命令路径：`program <img> verify reset exit`（Flash 阶段实施，见路线图 S7）。
 3. `verify` / `cancel`。
-4. **P2 升级**：改 `flash write_image <img> <addr> erase` + `verify_image`，逐扇区上报进度。
+4. 后续升级：改 `flash write_image <img> <addr> erase` + `verify_image`，逐扇区上报进度。
 
 ### 5.4 并发规则
 
@@ -475,7 +477,11 @@ Mock 上模拟擦除/写入/校验全流程（含注入失败、cancel 中断）
 
 ## 6. M5 服务层
 
-**阶段**：S4（JsonRpcServer）→ S5（MCP）· **依赖**：M2/M3/M4/M7 的 API（stub 可先跑）· **测试**：无硬件端到端
+**阶段**：S4（最小 stdio/NDJSON RPC）→ S5（完整 JsonRpcServer）→ S6（MCP）· **依赖**：M2/M3/M4/M7 的 API（stub 可先跑）· **测试**：无硬件端到端
+
+当前已提供 `sixer_rpc`，通过标准输入输出承载 JSON-RPC 2.0，每行一个请求和响应，
+用于无 UI 的变量调试闭环。已实现 `target.attach/detach/status/halt/run/step`、
+`debug.variables`、`watch.add/remove/refresh`；完整网络服务仍按下述步骤实现。
 
 ### 6.1 接口清单
 
@@ -533,10 +539,11 @@ public:
 
 ### 6.4 实现子步骤
 
-1. `JsonRpcServer`：asio 上跑 TCP JSON Lines + WebSocket、`registerMethod`、`notify`、token 鉴权。
-2. `ApiRouter`：**注册 DEVELOPMENT.md §7.2 全部方法，未实现模块返回 `-6002`**。
-3. 事件桥：EventBus 各主题 → `notify` 转发。
-4. McpAdapter 薄桥 + 两份客户端配置示例。
+1. `sixer_rpc`（已完成最小范围）：stdio/NDJSON、变量调试方法和 attach/session 生命周期。
+2. `JsonRpcServer`：asio 上跑 TCP JSON Lines + WebSocket、`registerMethod`、`notify`、token 鉴权。
+3. `ApiRouter`：**注册 DEVELOPMENT.md §7.2 全部方法，未实现模块返回 `-6002`**。
+4. 事件桥：EventBus 各主题 → `notify` 转发。
+5. McpAdapter 薄桥 + 两份客户端配置示例。
 
 ### 6.5 验收
 
@@ -546,7 +553,11 @@ public:
 
 ## 7. M3 调试模块 Debug
 
-**阶段**：S6 · **依赖**：M1(RDP)、M8、disasm 子模块、dwarf 子模块（S7）· **测试**：MockOpenOCD RDP
+**阶段**：S4–S6（分批）· **依赖**：M1(GDB-RSP)、M8、disasm 子模块、dwarf 子模块（S7）· **测试**：`DebugSession` 基础代码、最小 GDB-RSP mock 与集成测试已加入；Debug 测试目标已构建且 CTest 6/6 通过
+
+当前 `DebugSession` 已实现 attach/detach、run/halt/step-into、寄存器与内存读写、断点增删/启停/枚举及目标事件状态更新。step-over/out 返回 `-6002`；反汇编、DWARF 源码定位与函数符号查询尚未实现。真实硬件验收尚未进行。
+
+`VariableMonitor` 已支持从 ELF 加载全局变量、列出变量、watch/unwatch，由调用方通过 `refresh()` 按需读取当前值，也支持后台固定周期刷新并通过回调推送快照。`sixer_rpc` 已将该能力以及 target 生命周期暴露为 stdio/NDJSON RPC；本机浏览器 UI 已提供变量展示，完整网络服务和真实硬件联调尚未实现。
 
 ### 7.1 接口清单
 
@@ -632,8 +643,8 @@ public:
 
 ### 7.4 实现子步骤
 
-1. `DebugSession` 状态机 + 执行控制（透传 DAL）。
-2. 断点管理（Z0/Z1/Z2）+ `hitCount` 统计。
+1. `DebugSession` 基础状态机 + 执行控制（透传 DAL）已加入；Mock/CTest 已通过，真实硬件待验收。
+2. 断点增删、启停与枚举已加入；`hitCount` 统计尚未实现。
 3. disasm：Capstone 封装 + Thumb-2 自动切换。
 4. **S7** dwarf 轻量解析 → `resolveLine` / `functionAt`。
 
@@ -800,9 +811,16 @@ public:
 ### 10.2 实现子步骤
 
 1. Qt 工程壳 + 服务连接管理（token/端口）。
-2. 连接 + 烧写栏（第一个可演示 GUI 里程碑）。
+2. 连接 + Debug 控制栏（第一个可演示 GUI 里程碑）；烧写栏在 S7 接入。
 3. 调试三窗（寄存器/内存/断点）+ 反汇编。
 4. Trace/Profile 面板。
+
+当前已交付本机浏览器 Debug 工作台 `src/gui/`：Node.js 仅监听 loopback，启动
+`sixer_rpc` 并将 HTTP 请求转为 stdio JSON-RPC。已有连接配置、run/halt/step、
+ELF 全局变量监视与定时刷新、寄存器读写、内存读取、断点管理。OpenOCD 和 ELF
+路径支持 Windows 原生文件选择器，也可继续手动输入；取消选择不会改写当前输入，
+选定路径会写入浏览器本地设置。Qt 桌面客户端、
+源码编辑、Trace/Profile 与烧写界面仍按上述步骤后续实现。
 
 ---
 
@@ -851,17 +869,19 @@ public:
 - [ ] **S2** DAL + M7 最小子集（详见 §4.2）：
   - [ ] S2.1 数据类型 + `TelnetOutputParser` + golden 样本
   - [ ] S2.2 `OpenOcdProcess`：进程拉起/探活/崩溃检测
-  - [ ] S2.3 `OpenOcdAdapter` telnet 通道 + `DeviceController` 门面（调试 stub）
+  - [ ] S2.3 `OpenOcdAdapter` telnet 通道 + `DeviceController` 门面（执行控制可用）
   - [ ] S2.4 M7 最小子集：`ProjectFile` + `ToTargetConfig()`
   - [ ] S2.5 MockOpenOCD telnet 端
   - [ ] S2.6 集成测试：全链路连通
-- [ ] **S3** Flash：`getFlashInfo` · `program` 单命令 · `verify` · `cancel` · CLI `sixer-cli flash`
-- [ ] **S4** 服务层：`JsonRpcServer` · 鉴权 · 事件桥 · `ApiRouter` 全方法 stub
-- [ ] **S5** MCP：`McpAdapter` 薄桥 · Claude/Codex 配置示例
-- [ ] **S6** 调试：RDP 客户端 · `DebugSession` 全量 · 断点 · disasm(Capstone) · `Sampler`
-- [ ] **S7** trace+源码级：SWO/ITM `TraceController` · `dwarf` 轻量解析
-- [ ] **S8** 工程完整 + GUI：`ProjectManager` 校验 · `ToolchainDetector` · Qt 工作台
+- [x] **S3** Debug 执行控制：telnet 命令已接入；Mock 流程 CTest 已通过（连接 · halt/resume/step · soft/hard reset），真实硬件待验收
+- [x] **S4** Debug 数据面：GDB-RSP 客户端、最小 RDP mock/集成测试及 `DebugSession` 基础实现已加入；Debug 测试 CTest 6/6 通过，step-over/out、反汇编及符号定位尚未实现
+- [x] **S5（最小范围）**：`sixer_rpc` stdio/NDJSON RPC 与变量监视 API 已实现
+- [ ] **S5（完整范围）**：`JsonRpcServer` TCP/WebSocket · 鉴权 · 事件桥 · 完整 Debug API
+- [ ] **S6** MCP 与调试增强：`McpAdapter` · Capstone 反汇编 · `Sampler`
+- [ ] **S7** 延后能力：Flash 烧写 · SWO/ITM Trace · 源码级符号定位
+- [x] **S8（Debug 浏览器工作台）**：本机连接、实时变量监视、寄存器、内存、断点
+- [ ] **S8（完整范围）**：`ProjectManager` 校验 · `ToolchainDetector` · Qt 工作台
 
 ---
 
-**✅ PASS-1** — 接口契约与实现顺序对齐终局架构：依赖拓扑无环、服务层 stub 机制支撑"逐步添加"、每个接口都有实现阶段与验收锚点。已知会随实测调整的点：`Result` 是否替换为 `tl::expected`（触发条件见 DEVELOPMENT.md §11.1）。
+**✅ PASS-1** — 接口契约按 Debug 优先排序；Flash 标记延期。S3 Mock 流程与 S4 Debug 测试目标已构建，CTest 6/6 通过；真实硬件待设备验收。`DebugSession` 尚不支持 step-over/out、反汇编和符号定位。`VariableMonitor` 支持 ELF 全局变量、watch/unwatch、调用方主动 `refresh()`，以及后台固定周期刷新和回调推送；`sixer_rpc` 已提供 stdio/NDJSON RPC（target、变量、寄存器、内存、断点）。本机浏览器工作台已提供上述 Debug 操作界面；Qt 桌面客户端、TCP/WebSocket、鉴权、事件推送及其他业务 API 尚未实现。当前 GDB-RSP 实现仅支持 Windows socket，寄存器定义固定为 Cortex-M；其他平台与架构需后续扩展。数据面在 telnet 连接后首次请求时才连接配置的 GDB 端口。已知会随实测调整的点：`Result` 是否替换为 `tl::expected`（触发条件见 DEVELOPMENT.md §11.1）。

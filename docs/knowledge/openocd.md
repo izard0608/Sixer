@@ -94,6 +94,27 @@ trace 数据经 telnet 通道以二进制流送出，格式见 [perf-analysis.md
 - **SWD**（2 线：SWDIO/SWCLK）是 Cortex-M 主流；**JTAG**（4 线）用于更复杂目标。`transport select swd` 选择。
 - `adapter speed`（kHz）太高会导致通信不稳，默认降频排查。
 
+### 6.1 浏览器工作台预设
+
+浏览器工作台只暴露两种首选探针预设，避免用户手工拼接容易出错的接口配置：
+
+| 工作台选项 | OpenOCD 配置 |
+|---|---|
+| ST-Link | `interface/stlink.cfg` |
+| DAP-Link（CMSIS-DAP） | `interface/cmsis-dap.cfg` |
+
+芯片预设当前覆盖 STM32F1、STM32F4、STM32H7，对应 `target/stm32f1x.cfg`、
+`target/stm32f4x.cfg`、`target/stm32h7x.cfg`。连接时工作台按“探针 → 芯片 →
+高级自定义配置”的顺序传递 `-f` 参数；高级配置仅用于板级文件或特殊目标。
+
+### 6.2 芯片识别边界
+
+OpenOCD 通常需要目标 cfg 才能初始化正确的调试链和 flash 驱动，因此不能在完全没有
+目标配置时可靠地从 ST-Link/DAP-Link 反推出完整芯片型号。连接成功后，工作台调用
+`target.identify`，读取 `targets`、`dap info`、`adapter driver` 和 `flash banks`，
+并展示目标文本、DAP 信息、适配器驱动及原始输出。该结果是连接后的实际探测结果，不能
+替代目标预设；若配置错误或目标未上电，识别区域会保留 OpenOCD 的错误输出供排查。
+
 ## 7. 常见坑
 
 1. **TCL 输出不稳定**：OpenOCD 输出不是稳定 API。所有解析集中 DAL，禁止散落各处。

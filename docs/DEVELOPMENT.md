@@ -236,7 +236,7 @@ Sixer/
 ├── tests/
 │   ├── unit/                     # 纯逻辑单测
 │   ├── integration/              # 依赖 MockOpenOCD 的端到端
-│   └── mocks/openocd/            # 模拟 OpenOCD（telnet + RDP server）
+│   └── mocks/openocd/            # MockOpenOCD telnet；GDB-RSP mock 位于 mocks/gdb/
 ├── docs/
 │   ├── DEVELOPMENT.md            # 本文档
 │   └── api/                      # JSON-RPC 方法说明（与代码同步生成）
@@ -372,8 +372,8 @@ public:
 
 | 阶段 | 通道 | 命令 |
 |---|---|---|
-| P0 首发 | telnet | `program <img> verify reset exit`（单命令，最快打通） |
-| P2 精细 | telnet | `flash info` → `flash write_image <img> <addr> erase` → `verify_image <img>`，逐扇区上报 |
+| 延后首发 | telnet | `program <img> verify reset exit`（单命令路径） |
+| 后续精细 | telnet | `flash info` → `flash write_image <img> <addr> erase` → `verify_image <img>`，逐扇区上报 |
 | 演进 | RDP | `load` 语义（预留，不优先） |
 
 #### 并发规则
@@ -448,7 +448,8 @@ public:
 |---|---|---|
 | Software | `Z0`（BKPT 注入） | 默认，不受数量限制，破坏代码窗口注意缓存行 |
 | Hardware | `Z1` | flash 内代码断点、关键时序 |
-| Read/Write | `Z2` | 数据监视 |
+| Write watch | `Z2` | 写数据监视 |
+| Read watch | `Z3` | 读数据监视 |
 
 ### 6.4 M4 性能分析 TraceController + Sampler
 
@@ -507,6 +508,10 @@ class Sampler {
 
 #### JsonRpcServer
 
+当前交付的最小服务入口是 `sixer_rpc`：它复用同一 Debug/VariableMonitor 核心，
+通过 stdio/NDJSON 提供变量调试闭环。下面的 `JsonRpcServer` 契约描述后续完整的
+TCP/WebSocket 服务、鉴权和事件广播能力。
+
 ```cpp
 namespace sixer::server {
 
@@ -539,7 +544,7 @@ class JsonRpcServer {
 - 技术：Qt 6 Widgets + QScintilla（编辑器）。
 - 布局（Keil 式）：工程树 | 编辑区 | 反汇编 · 寄存器 · 内存 · Watch · Trace · Profiler 停靠窗。
 - **纪律**：GUI 只连 JSON-RPC，零核心耦合。
-- 首个 GUI 里程碑：连接服务 → 加载工程 → 烧写 → halt/run/step → 寄存器/内存窗口。
+- 首个 GUI 里程碑：连接服务 → 加载工程 → halt/run/step → 寄存器/内存窗口；烧写能力后续接入。
 
 ### 6.7 M7 工程模型 & 工具链
 
@@ -591,7 +596,7 @@ class JsonRpcServer {
 | 命名空间 | 方法 | 说明 |
 |---|---|---|
 | `session` | `open` / `close` / `status` | 服务会话 |
-| `target` | `connect` / `disconnect` / `reset` / `halt` / `run` / `step` | 目标控制 |
+| `target` | `connect` / `disconnect` / `identify` / `reset` / `halt` / `run` / `step` | 目标控制与连接后探测 |
 | `mem` | `read` / `write` | 内存访问 |
 | `reg` | `read` / `write` | 寄存器访问 |
 | `bp` | `add` / `remove` / `list` / `setEnabled` | 断点 |
@@ -763,6 +768,74 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
+Windows + MSYS2 UCRT64 (MinGW/Ninja) should put the matching runtime first in
+`PATH` before configuring or building. A stale STM32/MinGW runtime earlier in
+`PATH` can make `cc1plus.exe` fail with `clock_gettime64` even when the source
+is correct:
+
+```powershell
+$env:Path = 'C:\msys64\ucrt64\bin;C:\msys64\usr\bin;' + $env:Path
+cmake -S . -B build2 -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build2 --target sixer_watch
+```
+
+The first non-UI variable workflow is exposed by `sixer_watch`:
+
+```text
+sixer_watch --openocd <openocd.exe> --config <interface.cfg> \
+  --config <target.cfg> --elf <firmware.elf> --var counter \
+  [--interval-ms 250] [--telnet-port 4444] [--gdb-port 3333]
+```
+
+It attaches through `DebugSession`, loads global ELF symbols, watches the named
+variables, and prints periodic memory snapshots. Repeat `--var` to watch more
+than one variable and `--config` to pass OpenOCD configuration files in order.
+The interval and ports are range-checked; Ctrl+C or SIGTERM stops the polling
+loop.
+
+The same headless data path is exposed by `sixer_rpc` as a stdio JSON-RPC 2.0
+service. Each input line and output line is one JSON object:
+
+```powershell
+'{"jsonrpc":"2.0","id":1,"method":"target.status"}' | .\build2\sixer_rpc.exe
+```
+
+The implemented methods are `target.attach`, `target.detach`, `target.status`,
+`target.identify`, `target.halt`, `target.run`, `target.step`, `debug.variables`, `watch.add`,
+`watch.remove`, and `watch.refresh`. `target.attach` accepts `openocd`, optional
+`elf`, `configs`, `telnetPort`, and `gdbPort`; variable snapshots contain a
+numeric `value` for values up to eight bytes and a `hex` string for larger
+objects. The RPC also exposes `reg.read/write`, `mem.read`, and
+`bp.list/add/remove/enable`. Addresses and register values accept decimal
+numbers or `0x` strings. TCP/WebSocket transport, token authentication, and
+event broadcasting are still pending.
+
+The local browser workbench uses this stdio service through a loopback-only
+Node.js bridge. On Windows, double-click `start-sixer.bat` in the repository
+root to build `sixer_rpc`, open the browser, and start the bridge. To start it
+manually, build `sixer_rpc` and run:
+
+```powershell
+node .\src\gui\server.mjs
+```
+
+Open `http://127.0.0.1:4173`. Set `SIXER_RPC` if the executable is not at
+`build2/sixer_rpc.exe`, or `SIXER_GUI_PORT` to choose a different port. The
+workbench covers target connection, run/halt/step, live ELF global-variable
+watching, register read/write, memory read, breakpoint management, and fixed
+ST-Link / DAP-Link plus STM32F1/F4/H7 configuration presets. After attachment it
+calls `target.identify` to display the target, DAP, adapter driver, and raw
+OpenOCD output. Chip identification is connection-time probing after a target
+cfg has been selected; it is not a cfg-free universal auto-detection mechanism.
+The current probe reports OpenOCD's configured target identity, not a guaranteed
+exact MCU SKU read from a silicon ID register. The workbench stores connection
+form values, watch names, theme, and refresh interval in
+browser local storage. This browser workbench is the current minimum Debug UI
+delivery.
+The Node bridge has one shared debug session and is intended for one local
+operator. Qt 6 remains a later desktop client; source editing, Trace,
+Profiler, and flashing have no functional UI yet.
+
 ### 11.3 CI（GitHub Actions / GitLab CI）
 
 - 矩阵：Windows / Ubuntu / macOS × Release/Debug。
@@ -778,15 +851,16 @@ cmake --build build
 | 层 | 内容 | 是否需要硬件 |
 |---|---|---|
 | 单元测试 | 状态机、解析器、JSON-RPC、DWARF 行表、错误码 | 否 |
-| 集成测试 | 经 **MockOpenOCD** 全链路（connect→flash→halt→读内存→profile） | 否 |
+| 集成测试 | Debug 优先：connect→halt/continue/step→寄存器与内存读写→断点；Flash 烧写链路延期 | 否 |
 | 硬件测试 | 真实开发板 smoke（按目标模板跑） | 是（可选 CI 硬件池） |
 
 ### 12.2 MockOpenOCD（关键测试基础设施）
 
-- 实现：一个迷你 TCP server，同时扮演 **telnet(4444)** 和 **RDP(3333)** 两个端口。
+- 当前实现：迷你 TCP server，仅提供 **telnet(4444)**；用于执行控制和错误注入。
+- Debug 数据面：独立 **RDP/GDB server(3333)** mock 已加入，覆盖当前客户端实现的寄存器、内存与断点协议；六个 Debug 测试目标已构建且 CTest 6/6 通过。Flash 烧写集成验收延期，真实硬件仍待设备。
 - 能力：
   - telnet 侧：响应 `program`/`flash write_image`/`verify_image`/`trace config`，可控注入失败/延迟。
-  - RDP 侧：实现 `?`（状态）、`g/G/m/M/Z0/Z1/s/c` 等最小子集；按脚本化"虚拟目标"执行（内存镜像 + PC + 断点表）。
+  - RDP 侧：实现 `g/P/m/M/Z0/Z1/Z2/Z3` 与 `z0/z1/z2/z3` 的脚本化虚拟目标（寄存器、内存镜像、断点表）；`?`、`G`、`s`、`c`、`qSupported` 待后续扩展。
 - 价值：核心服务在无硬件环境全链路可测；CI 稳定性；行为可复现。
 
 ### 12.3 自检约定（对应蓝级约束）
@@ -804,44 +878,52 @@ cmake --build build
 
 > 每个阶段交付可运行、可验收的东西。**阶段边界即合并门禁。**
 
-### P0 — 骨架 + 烧写（~2 周）
+### P0 — 骨架 + Debug 执行控制（~2 周）
 - [ ] CMake 单入口、CI 骨架、`Error/Result/Status`、`SIXER_LOG`、`EventBus`、`ThreadPool/Strand`
 - [ ] `OpenOcdAdapter`：子进程（`OpenOcdProcess`）+ telnet(4444) + `TelnetOutputParser`
-- [ ] `DeviceController` 门面（调试通道 stub -6002）
+- [ ] `DeviceController` 门面：连接、halt/resume/step、soft/hard reset
 - [ ] M7 最小子集：`ProjectFile` + `ToTargetConfig()`
-- [ ] MockOpenOCD（telnet 侧）可用
-- [ ] `FlashController`：`program`（单命令路径）+ `cancel`
-- [ ] `sixer-cli flash <img>` 打通
-- ✅ **验收**：CLI 经 Mock 与真实 ST-Link 各完成一次"擦除→写入→校验"。
+- [ ] MockOpenOCD（当前为 telnet 侧）覆盖执行控制与错误注入
+- [ ] `sixer-cli debug` 基础命令打通
+- ✅ **验收**：Mock 完成 `connect → halt → resume → step → reset → disconnect`；真实硬件验收列为设备具备后的集成门槛。
 
-### P1 — 服务化 + MCP（~2–3 周）
-- [ ] `JsonRpcServer`（TCP+WebSocket）+ token 鉴权 + 事件广播
-- [ ] 四大模块全部暴露为 RPC 方法（`target/mem/reg/bp/flash`）
+### P1 — Debug 数据面 + 服务化（~2–3 周）
+- [x] GDB-RSP 客户端（`g/P/m/M/Z0-Z3` 及对应清除包）接入 DAL；最小 RDP mock 与集成测试已加入，Debug 测试 CTest 6/6 通过
+- [x] `DebugSession` 基础状态机、执行控制、断点管理、寄存器/内存读写已实现；step-over/out、反汇编和源码符号定位未实现，Mock/CTest 已通过
+- [x] `VariableMonitor` 已支持 ELF 全局变量、watch/unwatch、调用方主动 `refresh()`，以及后台固定周期刷新和回调推送；最小 stdio/NDJSON RPC 已通过 `sixer_rpc` 暴露
+- [x] 最小变量调试 RPC：`target.attach/detach/status/halt/run/step`、`debug.variables`、`watch.add/remove/refresh`
+- [x] `sixer_rpc` 已增加 `mem.read`、`reg.read/write`、`bp.list/add/remove/enable`
+- [x] 本机浏览器 Debug 工作台已提供连接、变量监视、寄存器、内存和断点视图
+- [x] 连接设置支持通过“浏览”按钮选择 OpenOCD 可执行文件和 ELF 文件；仍支持手动输入，选择结果保存在本地设置中
+- [x] 连接设置改为 ST-Link / DAP-Link 与 STM32F1/F4/H7 预设，连接后通过 `target.identify` 读取目标、DAP、适配器和 flash 信息
+- [ ] 完整 `JsonRpcServer`（TCP+WebSocket）+ token 鉴权 + 事件广播
+- ⏳ **剩余验收**：真实硬件完成连接、暂停/继续/单步、变量实时刷新、读写寄存器/内存和断点管理；完整网络服务、鉴权、事件推送和 Qt 桌面客户端仍待实现。
+
+### P2 — MCP 与调试增强（~3–4 周）
 - [ ] `McpAdapter`（Python 薄桥）：映射上面方法为 MCP tools
 - [ ] Claude Code 与 Codex 各一份接入配置示例（含 approval 矩阵）
-- ✅ **验收**：在 Claude Code 中执行 `读内存 → 设断点 → 复位` 全流程成功。
-
-### P2 — 调试核心（~4 周）
-- [ ] RDP 客户端（`g/G/m/M/Z0-Z2/s/c/?` 等最小子集）
-- [ ] `DebugSession` 状态机 + 断点管理 + 寄存器/内存视图
 - [ ] Capstone 反汇编封装（Thumb-2）
 - [ ] Sampler 采样 → 火焰图 JSON
-- ✅ **验收**：CLI 完成 `attach → 运行 → halt → 反汇编窗口 → 采样` 演示。
+- ✅ **验收**：在 Claude Code/Codex 通过 MCP 完成 `连接 → halt → 读内存 → 设断点 → 复位`；CLI 可生成采样火焰图。
 
-### P3 — trace + 源码级（~4 周）
+### P3 — 烧写与分析能力（按需排期）
+- [ ] `FlashController`：program/verify/cancel，补充镜像校验与进度事件
+- [ ] `sixer-cli flash <img>` 打通
 - [ ] SWO/ITM 解析 + TraceController + trace 事件流
 - [ ] 轻量 DWARF（行表 + 符号）→ 源码级定位
 - [ ] `sixer-cli profile --flamegraph out.svg`
-- ✅ **验收**：目标跑负载时抓取"printf + 事件 + 火焰图"三合一演示。
+- ✅ **验收**：Mock 完成烧写流程；具备真实目标后验证擦除、写入、校验；Trace/源码级按目标硬件能力分别验收。
 
 ### P4 — GUI 与增强（弹性）
-- [ ] Qt 工作台（连接 → 烧写 → 调试 → Trace/Profiler 面板）
+- [x] 浏览器 Debug 工作台（连接、执行控制、变量监视、寄存器、内存、断点、主题与响应式布局）
+- [x] 浏览器工作台提供探针/芯片预设和连接后目标识别；烧写界面仍延期
+- [ ] Qt 工作台（连接 → 调试 → 烧写 → Trace/Profiler 面板）
 - [ ] 工程文件 schema 完整化 + 校验器
 - [ ] 多核/多实例 DAL；JLink 原生后端（可选）；ETM（可选）
 
 ### 里程碑回顾点
-- P1 结束时评审：**MCP 薄桥 vs 官方 C++ SDK** 的取舍（依据当时 SDK tier/规范符合度）。
-- P2 结束时评审：**自研 DWARF vs LLVM** 的取舍（依据源码级需求的复杂度）。
+- P2 结束时评审：**MCP 薄桥 vs 官方 C++ SDK** 的取舍（依据当时 SDK tier/规范符合度）。
+- P3 结束时评审：**自研 DWARF vs LLVM** 的取舍（依据源码级需求的复杂度）。
 
 ---
 
