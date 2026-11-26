@@ -102,10 +102,10 @@ public:
     Result<TelnetResponse> ExecuteCommand(const std::string& cmd) const;
 
     // ========================================================================
-    //  调试通道（S6 前全部返回 -6002）
+    //  调试通道（执行控制经 telnet；数据操作经 GDB-RSP）
     // ========================================================================
 
-    /// @name 调试通道 — S6 RDP 扩展前全部返回 -6002 stub。
+    /// @name 调试通道 — 由后端分别通过 telnet 与 GDB-RSP 实现。
     /// @{
 
     Status Halt() const;
@@ -129,6 +129,7 @@ public:
     /// @param cb 事件回调，在 EventBus 派发线程中调用，应尽快返回。
     /// @return 订阅句柄，用于取消订阅（EventBus::Unsubscribe）。
     util::SubscriptionId OnEvent(std::function<void(const TargetEvent&)> cb);
+    void RemoveEvent(util::SubscriptionId id);
 
     // ========================================================================
     //  独占锁

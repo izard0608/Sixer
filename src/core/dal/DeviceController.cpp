@@ -117,7 +117,7 @@ Result<TelnetResponse> DeviceController::ExecuteCommand(const std::string& cmd) 
 }
 
 // ========================================================================
-//  调试通道 — 委托 adapter（全部返回 -6002 stub）
+//  调试通道 — 委托 adapter
 // ========================================================================
 
 Status DeviceController::Halt() const {
@@ -191,6 +191,11 @@ Status DeviceController::ClearBreakpoint(const Breakpoint& bp) const {
 util::SubscriptionId DeviceController::OnEvent(
     std::function<void(const TargetEvent&)> cb) {
     return event_bus_.Subscribe(std::move(cb));
+}
+
+void DeviceController::RemoveEvent(const util::SubscriptionId id) {
+    if (id != 0)
+        event_bus_.Unsubscribe(id);
 }
 
 void DeviceController::OnProcessEvent(const TargetEvent& e) {

@@ -14,6 +14,7 @@
 #include <windows.h>
 #include <ws2tcpip.h>
 
+#include <thread>
 #include <utility>
 
 #include "core/util/ErrorCodes.h"
@@ -55,7 +56,7 @@ namespace {
 // ========================================================================
 
 OpenOcdAdapter::OpenOcdAdapter(TargetConfig cfg) :
-    cfg_(std::move(cfg)) {}
+    cfg_(std::move(cfg)), gdb_(cfg_) {}
 
 OpenOcdAdapter::~OpenOcdAdapter() {
     Disconnect();
@@ -66,25 +67,31 @@ OpenOcdAdapter::~OpenOcdAdapter() {
 // ========================================================================
 
 Status OpenOcdAdapter::Connect() {
-    std::lock_guard lock(mutex_);
+    // 局部 socket，全程在锁外操作，最终赋值给 sock_
+    SOCKET sock = INVALID_SOCKET;
 
-    if (sock_ != INVALID_SOCKET_VAL) {
-        return Status::Fail(kErrOpenocdStart,
-                           "Already connected (telnet port " +
-                               std::to_string(cfg_.telnet_port) + ")");
+    {
+        std::lock_guard lock(mutex_);
+
+        if (sock_ != INVALID_SOCKET_VAL) {
+            return Status::Fail(kErrOpenocdStart,
+                               "Already connected (telnet port " +
+                                   std::to_string(cfg_.telnet_port) + ")");
+        }
+
+        SIXER_LOGI("dal", "Connecting to OpenOCD telnet on 127.0.0.1:{} "
+                   "(timeout={}ms)", cfg_.telnet_port, cfg_.connect_timeout.count());
+
+        // ---- 创建 socket ----
+        sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (sock == INVALID_SOCKET) {
+            int err = WSAGetLastError();
+            SIXER_LOGE("dal", "socket() failed: {}", err);
+            return Status::Fail(kErrOpenocdStart,
+                               "socket() failed", {{"winsock_error", err}});
+        }
     }
-
-    SIXER_LOGI("dal", "Connecting to OpenOCD telnet on 127.0.0.1:{} "
-               "(timeout={}ms)", cfg_.telnet_port, cfg_.connect_timeout.count());
-
-    // ---- 创建 socket ----
-    SOCKET sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (sock == INVALID_SOCKET) {
-        int err = WSAGetLastError();
-        SIXER_LOGE("dal", "socket() failed: {}", err);
-        return Status::Fail(kErrOpenocdStart,
-                           "socket() failed", {{"winsock_error", err}});
-    }
+    // 锁已释放 — 后续 socket 操作在锁外执行
 
     // ---- 设置非阻塞，connect + select 控制超时 ----
     u_long mode = 1;
@@ -170,16 +177,18 @@ Status OpenOcdAdapter::Connect() {
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO,
                reinterpret_cast<const char*>(&rcvTimeout), sizeof(rcvTimeout));
 
-    sock_ = AsHandle(sock);
+    {
+        std::lock_guard lock(mutex_);
+        sock_ = AsHandle(sock);
+    }
     SIXER_LOGI("dal", "Telnet socket connected to 127.0.0.1:{}",
                cfg_.telnet_port);
 
-    // ---- 排空 OpenOCD banner ----
+    // ---- 排空 OpenOCD banner（锁外操作，允许 select 期间不被阻塞）----
     Status bannerStatus = DrainBanner();
     if (!bannerStatus) {
         SIXER_LOGW("dal", "Failed to drain OpenOCD banner: {}",
                    bannerStatus.GetError().message);
-        // banner 读取失败不阻止继续使用（可能无 banner 或已就绪）
     }
 
     return Status::Ok();
@@ -190,6 +199,7 @@ Status OpenOcdAdapter::Connect() {
 // ========================================================================
 
 void OpenOcdAdapter::Disconnect() {
+    gdb_.Disconnect();
     std::lock_guard lock(mutex_);
     CloseSocket();
 }
@@ -387,28 +397,31 @@ Status OpenOcdAdapter::DrainBanner() const {
     if (sock == INVALID_SOCKET)
         return Status::Fail(kErrTargetNotConnected, "Not connected");
 
-    // 等待一小段时间让 banner 到达，然后用非阻塞读排空
-    // ponytail: 100ms 初始等待 + 非阻塞读，直到无数据或看到 prompt
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-    // 临时设为非阻塞
-    u_long mode = 1;
-    ioctlsocket(sock, FIONBIO, &mode);
+    // ponytail: 等 MockOpenOCD 线程启动并发送 prompt。200ms 足够绝大多数系统。
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
     char buf[256];
     int totalDrained = 0;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
 
-    for (;;) {
+    while (std::chrono::steady_clock::now() < deadline) {
+        fd_set readSet;
+        FD_ZERO(&readSet);
+        FD_SET(sock, &readSet);
+
+        auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        timeval tv{};
+        tv.tv_sec = static_cast<long>(remaining.count() / 1000);
+        tv.tv_usec = static_cast<long>((remaining.count() % 1000) * 1000);
+
+        int rc = select(0, &readSet, nullptr, nullptr, &tv);
+        if (rc <= 0)
+            break; // 超时或无数据
+
         int n = recv(sock, buf, sizeof(buf) - 1, 0);
-        if (n == SOCKET_ERROR) {
-            int err = WSAGetLastError();
-            if (err == WSAEWOULDBLOCK)
-                break; // 无更多数据
-            // 其他错误忽略（banner 读取失败可容忍）
-            break;
-        }
-        if (n == 0)
-            break; // 连接已关闭（异常）
+        if (n <= 0)
+            break; // 错误或连接关闭
 
         buf[n] = '\0';
         totalDrained += n;
@@ -421,10 +434,6 @@ Status OpenOcdAdapter::DrainBanner() const {
                 break;
         }
     }
-
-    // 恢复阻塞模式
-    mode = 0;
-    ioctlsocket(sock, FIONBIO, &mode);
 
     SIXER_LOGD("dal", "Drained {} bytes of OpenOCD banner", totalDrained);
     return Status::Ok();
@@ -463,55 +472,89 @@ void OpenOcdAdapter::CloseSocket() {
 }
 
 // ========================================================================
-//  调试通道 stub（S6 前统一返回 -6002）
+//  基础执行控制（经 telnet 命令通道）
 // ========================================================================
 
+Status OpenOcdAdapter::ExecuteControlCommand(const std::string& command) {
+    auto result = ExecuteCommand(command);
+    if (!result.IsOk()) {
+        auto error = result.GetError();
+        error.message = command + ": " + error.message;
+        error.data = Json{{"command", command}, {"cause", error.data}};
+        return Status::Fail(std::move(error));
+    }
+
+    const auto& response = result.Value();
+    if (!response.ok) {
+        const std::string detail = response.error_text.empty()
+                                       ? "OpenOCD rejected command"
+                                       : response.error_text;
+        return Status::Fail(response.code, command + ": " + detail,
+                            Json{{"command", command}, {"output", response.output}});
+    }
+    return Status::Ok();
+}
+
 Status OpenOcdAdapter::Halt() {
-    return Status::Fail(kErrNotImplemented, "Halt: RDP not implemented (S6)");
+    return ExecuteControlCommand("halt");
 }
 
 Status OpenOcdAdapter::Resume() {
-    return Status::Fail(kErrNotImplemented, "Resume: RDP not implemented (S6)");
+    return ExecuteControlCommand("resume");
 }
 
 Status OpenOcdAdapter::Step() {
-    return Status::Fail(kErrNotImplemented, "Step: RDP not implemented (S6)");
+    return ExecuteControlCommand("step");
 }
 
-Status OpenOcdAdapter::Reset(ResetKind /*t*/) {
-    return Status::Fail(kErrNotImplemented, "Reset: RDP not implemented (S6)");
+Status OpenOcdAdapter::Reset(const ResetKind t) {
+    switch (t) {
+    case ResetKind::kSoft:
+        return ExecuteControlCommand("soft_reset_halt");
+    case ResetKind::kHard:
+        return ExecuteControlCommand("reset halt");
+    }
+    return Status::Fail(kErrAssertion, "Reset: unsupported reset kind");
 }
 
-Result<std::vector<uint8_t>> OpenOcdAdapter::ReadMemory(uint64_t /*addr*/,
-                                                        size_t /*len*/) {
-    return Result<std::vector<uint8_t>>::Fail(kErrNotImplemented,
-                                             "ReadMemory: RDP not implemented (S6)");
+Result<std::vector<uint8_t>> OpenOcdAdapter::ReadMemory(uint64_t addr,
+                                                        size_t len) {
+    if (!IsConnected())
+        return Result<std::vector<uint8_t>>::Fail(kErrTargetNotConnected,
+                                                   "ReadMemory: not connected");
+    return gdb_.ReadMemory(addr, len);
 }
 
-Status OpenOcdAdapter::WriteMemory(uint64_t /*addr*/, const uint8_t* /*data*/,
-                                   size_t /*len*/) {
-    return Status::Fail(kErrNotImplemented, "WriteMemory: RDP not implemented (S6)");
+Status OpenOcdAdapter::WriteMemory(uint64_t addr, const uint8_t* data,
+                                   size_t len) {
+    if (!IsConnected())
+        return Status::Fail(kErrTargetNotConnected, "WriteMemory: not connected");
+    return gdb_.WriteMemory(addr, data, len);
 }
 
 Result<RegisterBank> OpenOcdAdapter::ReadRegisters() {
-    return Result<RegisterBank>::Fail(kErrNotImplemented,
-                                     "ReadRegisters: RDP not implemented (S6)");
+    if (!IsConnected())
+        return Result<RegisterBank>::Fail(kErrTargetNotConnected,
+                                          "ReadRegisters: not connected");
+    return gdb_.ReadRegisters();
 }
 
-Status OpenOcdAdapter::WriteRegister(std::string_view /*name*/,
-                                     uint64_t /*value*/) {
-    return Status::Fail(kErrNotImplemented,
-                       "WriteRegister: RDP not implemented (S6)");
+Status OpenOcdAdapter::WriteRegister(std::string_view name, uint64_t value) {
+    if (!IsConnected())
+        return Status::Fail(kErrTargetNotConnected, "WriteRegister: not connected");
+    return gdb_.WriteRegister(name, value);
 }
 
-Status OpenOcdAdapter::SetBreakpoint(const Breakpoint& /*bp*/) {
-    return Status::Fail(kErrNotImplemented,
-                       "SetBreakpoint: RDP not implemented (S6)");
+Status OpenOcdAdapter::SetBreakpoint(const Breakpoint& bp) {
+    if (!IsConnected())
+        return Status::Fail(kErrTargetNotConnected, "SetBreakpoint: not connected");
+    return gdb_.SetBreakpoint(bp);
 }
 
-Status OpenOcdAdapter::ClearBreakpoint(const Breakpoint& /*bp*/) {
-    return Status::Fail(kErrNotImplemented,
-                       "ClearBreakpoint: RDP not implemented (S6)");
+Status OpenOcdAdapter::ClearBreakpoint(const Breakpoint& bp) {
+    if (!IsConnected())
+        return Status::Fail(kErrTargetNotConnected, "ClearBreakpoint: not connected");
+    return gdb_.ClearBreakpoint(bp);
 }
 
 } // namespace sixer::dal

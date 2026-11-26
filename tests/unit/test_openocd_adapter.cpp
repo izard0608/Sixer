@@ -1,6 +1,5 @@
-// S2.3 验收：OpenOcdAdapter telnet 连接/命令/stub + DeviceController 门面（IMPLEMENTATION.md §4.2）。
-// 注意：无真实 OpenOCD 运行环境下仅测试错误路径与 stub 行为；
-// 全链路测试（Connect→ExecuteCommand→Disconnect）需等 S2.5 MockOpenOCD。
+// S2.3 验收：OpenOcdAdapter telnet 连接/命令 + DeviceController 门面（IMPLEMENTATION.md §4.2）。
+// 当前仅覆盖未连接错误路径；telnet mock 已存在，连接/命令集成验收仍待补齐。
 
 #include "core/dal/OpenOcdAdapter.h"
 #include "core/dal/TargetConfig.h"
@@ -69,34 +68,36 @@ static void test_adapter_execute_command_when_disconnected() {
     CHECK(r.GetError().code == sixer::kErrTargetNotConnected);
 }
 
-static void test_adapter_all_debug_stubs_return_not_implemented() {
+static void test_adapter_control_and_data_api_require_connection() {
     TargetConfig cfg;
     OpenOcdAdapter adapter(cfg);
 
-    CHECK(adapter.Halt().GetError().code == sixer::kErrNotImplemented);
-    CHECK(adapter.Resume().GetError().code == sixer::kErrNotImplemented);
-    CHECK(adapter.Step().GetError().code == sixer::kErrNotImplemented);
+    CHECK(adapter.Halt().GetError().code == sixer::kErrTargetNotConnected);
+    CHECK(adapter.Resume().GetError().code == sixer::kErrTargetNotConnected);
+    CHECK(adapter.Step().GetError().code == sixer::kErrTargetNotConnected);
     CHECK(adapter.Reset(sixer::dal::ResetKind::kSoft).GetError().code ==
-          sixer::kErrNotImplemented);
+          sixer::kErrTargetNotConnected);
+    CHECK(adapter.Reset(sixer::dal::ResetKind::kHard).GetError().code ==
+          sixer::kErrTargetNotConnected);
 
     auto mem = adapter.ReadMemory(0x08000000, 4);
     CHECK(!mem.IsOk());
-    CHECK(mem.GetError().code == sixer::kErrNotImplemented);
+    CHECK(mem.GetError().code == sixer::kErrTargetNotConnected);
 
     CHECK(adapter.WriteMemory(0x08000000, nullptr, 0).GetError().code ==
-          sixer::kErrNotImplemented);
+          sixer::kErrTargetNotConnected);
 
     auto regs = adapter.ReadRegisters();
     CHECK(!regs.IsOk());
-    CHECK(regs.GetError().code == sixer::kErrNotImplemented);
+    CHECK(regs.GetError().code == sixer::kErrTargetNotConnected);
 
     CHECK(adapter.WriteRegister("pc", 0).GetError().code ==
-          sixer::kErrNotImplemented);
+          sixer::kErrTargetNotConnected);
 
     Breakpoint bp;
     bp.addr = 0x08000100;
-    CHECK(adapter.SetBreakpoint(bp).GetError().code == sixer::kErrNotImplemented);
-    CHECK(adapter.ClearBreakpoint(bp).GetError().code == sixer::kErrNotImplemented);
+    CHECK(adapter.SetBreakpoint(bp).GetError().code == sixer::kErrTargetNotConnected);
+    CHECK(adapter.ClearBreakpoint(bp).GetError().code == sixer::kErrTargetNotConnected);
 }
 
 static void test_adapter_set_event_sink() {
@@ -152,7 +153,7 @@ int main() {
     test_adapter_connect_timeout();
     test_adapter_disconnect_when_not_connected_noop();
     test_adapter_execute_command_when_disconnected();
-    test_adapter_all_debug_stubs_return_not_implemented();
+    test_adapter_control_and_data_api_require_connection();
     test_adapter_set_event_sink();
     test_adapter_connect_twice_fails();
     test_adapter_connect_refused();

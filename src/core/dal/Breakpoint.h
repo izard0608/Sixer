@@ -13,15 +13,15 @@ namespace sixer::dal {
     /// |-----------------|------------|------------------------------|
     /// | kSoftware       | Z0         | BKPT 指令注入，数量不限       |
     /// | kHardware       | Z1         | FPB 比较器，数量有限（~6）    |
-    /// | kReadWatch      | Z2/Z3      | DWT 比较器，读监视            |
-    /// | kWriteWatch     | Z2/Z4      | DWT 比较器，写监视            |
+    /// | kReadWatch      | Z3         | DWT 比较器，读监视            |
+    /// | kWriteWatch     | Z2         | DWT 比较器，写监视            |
     struct Breakpoint {
         /// @brief 断点类型。
         enum class Kind {
             kSoftware,   ///< BKPT 指令注入（Z0）。
             kHardware,   ///< FPB 硬件比较器（Z1）。
-            kReadWatch,  ///< DWT 读监视点（Z2/Z3）。
-            kWriteWatch, ///< DWT 写监视点（Z2/Z4）。
+            kReadWatch,  ///< DWT 读监视点（Z3）。
+            kWriteWatch, ///< DWT 写监视点（Z2）。
         };
 
         /// @brief 断点地址。

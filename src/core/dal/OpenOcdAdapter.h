@@ -2,8 +2,8 @@
 /// @file OpenOcdAdapter.h
 /// @brief OpenOCD telnet 适配器 — 实现 IDebuggerBackend，经 telnet socket 收发命令。
 ///
-/// S2 阶段仅实现 Connect/Disconnect/ExecuteCommand 与 SetEventSink；
-/// 调试通道（Halt/Resume/Step/...）全部返回 -6002 stub，S6 RDP 扩展后填充。
+/// telnet 命令通道实现连接、通用命令及基础执行控制；数据访问和断点操作
+/// 通过 OpenOCD GDB server 的 GDB-RSP 通道实现。
 
 #include <cstdint>
 #include <functional>
@@ -11,6 +11,7 @@
 #include <string>
 
 #include "IDebuggerBackend.h"
+#include "GdbRemoteClient.h"
 #include "TargetConfig.h"
 #include "TelnetParser.h"
 
@@ -80,7 +81,7 @@ public:
     /// @brief 注册事件回调（当前仅转发 ProbeLost 等进程级事件）。
     void SetEventSink(std::function<void(const TargetEvent&)> sink) override;
 
-    // ---- 调试通道 stub（S6 前返回 -6002）----
+    // ---- 基础执行控制（OpenOCD telnet 命令）----
 
     Status Halt() override;
     Status Resume() override;
@@ -97,6 +98,9 @@ public:
     [[nodiscard]] bool IsConnected() const;
 
 private:
+    /// @brief 执行控制命令并将 OpenOCD 命令错误转换为 Status。
+    Status ExecuteControlCommand(const std::string& command);
+
     /// @brief 发送命令文本（追加 "\n"）。
     /// @return Ok 表示 send 成功；Fail 表示 socket 已断开或发送错误。
     Status SendLine(const std::string& line) const;
@@ -116,6 +120,7 @@ private:
     void CloseSocket();
 
     TargetConfig cfg_;
+    GdbRemoteClient gdb_;
     SocketHandle sock_{INVALID_SOCKET_VAL};
     std::function<void(const TargetEvent&)> event_sink_;
     mutable std::mutex mutex_;

@@ -3,8 +3,7 @@
 /// @brief 调试器后端抽象接口 — 新调试器（J-Link/pyOCD）只需实现本接口即可接入 DAL。
 ///
 /// 方法返回 Result<T> / Status，-fno-exceptions 环境下禁止裸抛异常。
-/// S2 阶段仅 ExecuteCommand / Connect / Disconnect 有真实实现；
-/// 其余调试通道方法在 OpenOcdAdapter 中返回 -6002（kErrNotImplemented），S6 填充。
+/// 当前 telnet 后端实现基础执行控制；寄存器、内存、断点等能力后续由 RDP 阶段填充。
 
 #include <cstdint>
 #include <functional>
@@ -22,8 +21,8 @@ namespace sixer::dal {
 
 /// @brief 调试器后端抽象：封装与具体调试器（OpenOCD/J-Link/pyOCD）的通信协议。
 ///
-/// 每个方法对应一条调试操作。S2 仅 telnet 通道有真实实现；
-/// 其余方法在 OpenOcdAdapter 中返回 kErrNotImplemented，S6 RDP 扩展后填充。
+/// 每个方法对应一条调试操作。基础执行控制可由 telnet 命令实现；
+/// 寄存器、内存、断点操作依赖 RDP。
 ///
 /// 新增调试器后端只需实现本接口全部方法，不触碰上层代码。
 class IDebuggerBackend {
@@ -55,7 +54,7 @@ public:
 
     /// @}
 
-    /// @name 调试通道（RDP，S6 实现；S2 全部返回 -6002）
+    /// @name 调试操作（基础执行控制使用 telnet，其余操作逐步实现）
     /// @{
 
     virtual Status Halt() = 0;

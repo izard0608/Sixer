@@ -27,7 +27,7 @@ namespace sixer::dal {
         /// @brief telnet 命令通道端口。
         uint16_t telnet_port = 4444;
 
-        /// @brief GDB-RDP 调试通道端口（S6 启用）。
+        /// @brief OpenOCD GDB server（GDB-RSP）端口；首次数据操作时惰性连接。
         uint16_t gdb_port = 3333;
 
         /// @brief 适配器时钟频率（Hz）。
